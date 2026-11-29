@@ -1,0 +1,53 @@
+{% extends "layout.html" %}
+
+{% block content %}
+<section class="card event-history">
+  <div class="admin-header">
+    <div>
+      <h2>Event history</h2>
+      <div class="meta">{{ total }} event{{ '' if total == 1 else 's' }} found. Newest first. Times shown in {{ timezone_name }}.</div>
+    </div>
+  </div>
+
+  <form method="get" action="{{ url_for('event_history') }}" class="event-filter">
+    <input type="search" name="q" value="{{ query }}" placeholder="Search player or activity" aria-label="Search event history">
+    <button type="submit" class="primary">Search</button>
+    {% if query %}
+      <a class="ghost" href="{{ url_for('event_history') }}">Clear</a>
+    {% endif %}
+  </form>
+
+  <div class="event-table">
+    <div class="table">
+      <div class="row head event-row">
+        <div>Date</div>
+        <div>Time</div>
+        <div>Name</div>
+        <div>Activity</div>
+      </div>
+      {% for e in events %}
+        <div class="row event-row">
+          <div>{{ e.date }}</div>
+          <div>{{ e.time }}</div>
+          <div>{{ e.actor }}</div>
+          <div>{{ e.activity }}</div>
+        </div>
+      {% else %}
+        <div class="muted">No activity yet.</div>
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if pages > 1 %}
+    <div class="pagination">
+      {% if page > 1 %}
+        <a class="ghost small" href="{{ url_for('event_history', q=query, page=page - 1) }}">Previous</a>
+      {% endif %}
+      <span class="meta">Page {{ page }} / {{ pages }}</span>
+      {% if page < pages %}
+        <a class="ghost small" href="{{ url_for('event_history', q=query, page=page + 1) }}">Next</a>
+      {% endif %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

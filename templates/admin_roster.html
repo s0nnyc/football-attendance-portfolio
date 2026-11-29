@@ -1,0 +1,185 @@
+{% extends "layout.html" %}
+
+{% block content %}
+<section class="card">
+  <div class="admin-header">
+    <h2>Manage roster</h2>
+  </div>
+
+  <h3>Add player</h3>
+  <form method="post" class="form admin-inline add-player">
+    {{ csrf_field()|safe }}
+    <input type="hidden" name="action" value="add">
+    <input type="hidden" name="sort" value="{{ sort }}">
+    <input type="hidden" name="dir" value="{{ dir }}">
+    <input type="text" name="name" placeholder="Full name" required>
+    <input type="email" name="email" placeholder="Email (optional)" autocomplete="off">
+    <input type="number" name="score" min="1" max="5" placeholder="Rating (1-5)" title="Rating (1-5)">
+    <button type="submit" class="primary">Add</button>
+  </form>
+
+  <h3>Current players</h3>
+  <div class="table">
+    <div class="row head roster-grid">
+      <div></div>
+      <div>
+        <a class="sort-link" href="{{ url_for('admin_roster', sort='name', dir=('desc' if sort == 'name' and dir == 'asc' else 'asc')) }}">
+          Player name{% if sort == 'name' %}<span class="sort-arrow">{{ '▲' if dir == 'asc' else '▼' }}</span>{% endif %}
+        </a>
+      </div>
+      <div>Email</div>
+      <div>
+        <a class="sort-link" href="{{ url_for('admin_roster', sort='wl', dir=('desc' if sort == 'wl' and dir == 'asc' else 'asc')) }}">
+          W/L{% if sort == 'wl' %}<span class="sort-arrow">{{ '▲' if dir == 'asc' else '▼' }}</span>{% endif %}
+        </a>
+      </div>
+      <div>
+        <a class="sort-link" href="{{ url_for('admin_roster', sort='points', dir=('desc' if sort == 'points' and dir == 'asc' else 'asc')) }}">
+          W/L Points{% if sort == 'points' %}<span class="sort-arrow">{{ '▲' if dir == 'asc' else '▼' }}</span>{% endif %}
+        </a>
+      </div>
+      <div>
+        <a class="sort-link" href="{{ url_for('admin_roster', sort='rating', dir=('desc' if sort == 'rating' and dir == 'asc' else 'asc')) }}">
+          Rating{% if sort == 'rating' %}<span class="sort-arrow">{{ '▲' if dir == 'asc' else '▼' }}</span>{% endif %}
+        </a>
+      </div>
+      <div>
+        <a class="sort-link" href="{{ url_for('admin_roster', sort='total', dir=('desc' if sort == 'total' and dir == 'asc' else 'asc')) }}">
+          Total (rating + points){% if sort == 'total' %}<span class="sort-arrow">{{ '▲' if dir == 'asc' else '▼' }}</span>{% endif %}
+        </a>
+      </div>
+    </div>
+    {% for p in people %}
+      <form method="post" class="row roster-grid">
+        {{ csrf_field()|safe }}
+        <input type="hidden" name="person_id" value="{{ p.id }}">
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="dir" value="{{ dir }}">
+        <div class="actions">
+          <button type="submit" name="action" value="archive" class="icon-btn" title="Archive {{ p.name }}" onclick="return confirm('Archive {{ p.name }}?');">×</button>
+        </div>
+        <div>
+          <input type="text" name="name" value="{{ p.name }}" required>
+        </div>
+        <div>
+          <input type="email" name="email" value="{{ p.email or '' }}" placeholder="Email" autocomplete="off">
+        </div>
+        <div>
+          <input type="number" name="wl" step="1" value="{{ p.wl }}">
+        </div>
+        <div class="muted points-cell">{{ '%.1f'|format(p.points or 0) }}</div>
+        <div><input type="number" name="score" min="1" max="5" value="{{ p.score }}"></div>
+        <div class="muted total-cell">
+          {% if p.total_score is not none %}{{ '%.1f'|format(p.total_score) }}{% else %}-{% endif %}
+        </div>
+      </form>
+    {% else %}
+      <div class="row"><div class="muted">No players yet.</div></div>
+    {% endfor %}
+  </div>
+
+  <h3>Archived players</h3>
+  <details class="archived">
+    <summary>{{ archived_people|length }} archived</summary>
+    <div class="archived-list">
+      {% for p in archived_people %}
+        <form method="post" class="archived-item">
+          {{ csrf_field()|safe }}
+          <input type="hidden" name="person_id" value="{{ p.id }}">
+          <input type="hidden" name="sort" value="{{ sort }}">
+          <input type="hidden" name="dir" value="{{ dir }}">
+          <div class="archived-name">{{ p.name }}</div>
+          <div class="archived-actions">
+            <button type="submit" name="action" value="restore" class="ghost">Restore</button>
+            <button type="submit" name="action" value="purge" class="danger-btn" onclick="return confirm('Permanently delete {{ p.name }}? This cannot be undone.');">Delete forever</button>
+          </div>
+        </form>
+      {% else %}
+        <div class="muted">No archived players.</div>
+      {% endfor %}
+    </div>
+  </details>
+</section>
+
+<script>
+  const rosterRows = document.querySelectorAll('.table .row.roster-grid');
+  rosterRows.forEach((row) => {
+    let timer = null;
+    const save = () => {
+      const formData = new FormData(row);
+      formData.set('action', 'update');
+      fetch('{{ url_for("admin_roster") }}', {
+        method: 'POST',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          'X-CSRF-Token': window.__csrfToken || '',
+        },
+        body: formData
+      })
+      .then((res) => res.json())
+      .then((data) => {
+        if (!data || !data.ok) return;
+        const pointsCell = row.querySelector('.points-cell');
+        const totalCell = row.querySelector('.total-cell');
+        if (pointsCell && typeof data.points === 'number') {
+          pointsCell.textContent = data.points.toFixed(1);
+        }
+        if (totalCell) {
+          totalCell.textContent = (data.total_score === null || data.total_score === undefined)
+            ? '-'
+            : Number(data.total_score).toFixed(1);
+        }
+      })
+      .catch(() => {});
+    };
+
+    row.addEventListener('input', (e) => {
+      if (e.target.closest('button')) return;
+      clearTimeout(timer);
+      timer = setTimeout(save, 400);
+    });
+    row.addEventListener('change', (e) => {
+      if (e.target.closest('button')) return;
+      clearTimeout(timer);
+      timer = setTimeout(save, 200);
+    });
+  });
+</script>
+
+<script>
+  (() => {
+    const idleMs = ({{ admin_idle_seconds|default(300)|int }} * 1000);
+    let timer = null;
+
+    const logout = () => {
+      fetch('{{ url_for("admin_logout") }}', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          'X-CSRF-Token': window.__csrfToken || '',
+        },
+        cache: 'no-store',
+      })
+      .catch(() => {})
+      .finally(() => {
+        const url = new URL('{{ url_for("admin_page") }}', location.origin);
+        url.searchParams.set('expired', '1');
+        url.searchParams.set('t', String(Date.now()));
+        location.replace(url.toString());
+      });
+    };
+
+    const bump = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(logout, idleMs);
+    };
+
+    ['click', 'keydown', 'touchstart', 'mousemove', 'scroll'].forEach((ev) => {
+      window.addEventListener(ev, bump, { passive: true });
+    });
+
+    bump();
+  })();
+</script>
+{% endblock %}

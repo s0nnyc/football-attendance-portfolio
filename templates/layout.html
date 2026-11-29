@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light" />
+  <meta name="theme-color" content="#0f2f23" />
+  <meta name="csrf-token" content="{{ csrf_token() }}" />
+  <title>{{ page_title }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <div class="page">
+    <p class="demo-banner" role="note">Portfolio demo · Fictional players · Email preview only · Demo PIN: <strong>demo-only</strong></p>
+    <header class="hero">
+      <div class="hero-copy">
+        <div class="eyebrow">{{ hero_eyebrow }}</div>
+        <h1>{{ hero_title }}</h1>
+        <p class="sub">{{ hero_subtitle }}</p>
+      </div>
+      <nav class="hero-actions" aria-label="Primary navigation">
+        <div class="status-chip {{ 'locked' if locked else 'open' }}">
+          {{ 'Signup Locked' if locked else 'Signup Open' }}
+        </div>
+        <a class="nav-btn" href="{{ url_for('matches') }}">Match history</a>
+        <a class="nav-btn" href="{{ url_for('event_history') }}">Event history</a>
+        <a class="admin-btn" href="{{ url_for('admin_page') }}">Admin</a>
+      </nav>
+    </header>
+
+    {% if global_counts %}
+      <section class="card stats stats-bar">
+        <div class="stats-line">
+          <span class="stat stat-total stat-spots">Spots remaining: <span class="stat-number" data-count="spots_remaining">{{ global_counts.spots_remaining }}</span></span>
+          <span class="stat stat-yes">Yes: <span data-count="yes">{{ global_counts.yes }}</span></span>
+          <span class="stat stat-no">No: <span data-count="no">{{ global_counts.no }}</span></span>
+          <span class="stat stat-wait">Waiting: <span data-count="wait">{{ global_counts.wait }}</span></span>
+          <span class="stat stat-pending">Unanswered: <span data-count="pending">{{ global_counts.pending }}</span></span>
+        </div>
+        {% if back_href %}
+          <div class="stats-actions">
+            <a class="ghost small" href="{{ back_href }}">Back</a>
+          </div>
+        {% endif %}
+      </section>
+    {% elif back_href %}
+      <div class="page-actions">
+        <a class="ghost small" href="{{ back_href }}">Back</a>
+      </div>
+    {% endif %}
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <div class="alerts">
+          {% for category, message in messages %}
+            <div class="alert {{ category }}">{{ message }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+
+    <main id="main-content" class="main-content">
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="footer">
+      <span>{{ hero_title }}</span>
+      <span>Weekly football board</span>
+    </footer>
+  </div>
+
+  <script>
+    window.__csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+
+
+  </script>
+</body>
+</html>

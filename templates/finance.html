@@ -1,0 +1,113 @@
+{% extends "layout.html" %}
+
+{% block content %}
+<section class="card">
+  <div class="admin-header">
+    <h2>Finance</h2>
+  </div>
+
+  {% if not is_finance %}
+    <form method="post" action="{{ url_for('finance_login') }}" class="form" style="max-width: 420px;">
+      {{ csrf_field()|safe }}
+      <label>
+        Finance PIN
+        <input type="password" name="pin" required>
+      </label>
+      <button type="submit" class="primary">Unlock</button>
+    </form>
+  {% else %}
+    <div class="meta" style="margin: 8px 0 14px 0;">
+      Current YES players: {{ counts.total }} · Paid: {{ counts.paid }} · Unpaid: {{ counts.unpaid }}
+    </div>
+
+    <div class="stats-line" style="margin-bottom: 14px;">
+      <span class="stat stat-yes">Collected: €{{ '%.2f'|format(counts.collected_amount) }}</span>
+      <span class="stat stat-wait">Outstanding: €{{ '%.2f'|format(counts.outstanding_amount) }}</span>
+      <span class="stat stat-total">Expected total: €{{ '%.2f'|format(counts.expected_amount) }}</span>
+    </div>
+
+    <div class="actions" style="margin: 10px 0 14px 0;">
+      <form method="post" action="{{ url_for('finance_actions') }}">
+        {{ csrf_field()|safe }}
+        <button type="submit" name="action" value="clear_paid" class="ghost">Clear paid marks</button>
+      </form>
+    </div>
+
+    <div class="meta" style="margin-bottom: 12px;">
+      Only players currently marked as YES appear here. Clearing the roster or changing a player away from YES resets their payment status.
+    </div>
+
+    <div class="table finance-table">
+      <div class="row head finance-row">
+        <div>Player</div>
+        <div>Payment</div>
+        <div>Action</div>
+      </div>
+      {% for p in people %}
+        <form method="post" action="{{ url_for('finance_actions') }}" class="row finance-row {% if p.paid %}paid-row{% endif %}">
+          {{ csrf_field()|safe }}
+          <input type="hidden" name="person_id" value="{{ p.id }}">
+          <div>
+            <strong>{{ p.name }}</strong>
+            {% if p.gk %}<span class="badge">GK</span>{% endif %}
+          </div>
+          <div>
+            <span class="badge {{ 'ok' if p.paid else 'warn' }}">{{ 'Paid' if p.paid else 'Unpaid' }}</span>
+          </div>
+          <div class="actions">
+            {% if p.paid %}
+              <button type="submit" name="action" value="mark_unpaid" class="ghost small">Mark unpaid</button>
+            {% else %}
+              <button type="submit" name="action" value="mark_paid" class="primary small">Mark paid</button>
+            {% endif %}
+          </div>
+        </form>
+      {% else %}
+        <div class="muted">No YES players in the current roster yet.</div>
+      {% endfor %}
+    </div>
+
+    <form method="post" action="{{ url_for('finance_logout') }}" style="margin-top: 16px;">
+      {{ csrf_field()|safe }}
+      <button type="submit" class="ghost">Log out</button>
+    </form>
+
+    <script>
+      (() => {
+        const idleMs = ({{ finance_idle_seconds|default(300)|int }} * 1000);
+        let timer = null;
+
+        const logout = () => {
+          fetch('{{ url_for("finance_logout") }}', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'X-Requested-With': 'XMLHttpRequest',
+              'X-CSRF-Token': window.__csrfToken || '',
+            },
+            cache: 'no-store',
+          })
+          .catch(() => {})
+          .finally(() => {
+            const url = new URL('{{ url_for("finance_page") }}', location.origin);
+            url.searchParams.set('expired', '1');
+            url.searchParams.set('t', String(Date.now()));
+            location.replace(url.toString());
+          });
+        };
+
+        const bump = () => {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(logout, idleMs);
+        };
+
+        ['click', 'keydown', 'touchstart', 'mousemove', 'scroll'].forEach((ev) => {
+          window.addEventListener(ev, bump, { passive: true });
+        });
+
+        bump();
+      })();
+    </script>
+  {% endif %}
+</section>
+{% endblock %}

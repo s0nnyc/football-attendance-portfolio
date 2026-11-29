@@ -1,0 +1,16 @@
+{% extends "layout.html" %}
+{% block content %}
+<section class="card">
+  <h2>Team email preview</h2>
+  <p>This is a preview. No email has been sent.</p>
+  <p><a class="ghost" href="{{ url_for('admin_page') }}">Back to Admin</a></p>
+  <h3>{{ mail.subject }}</h3>
+  <p class="email-recipients"><strong>Intended recipients:</strong>
+    {% for player in recipients %}
+      {{ player.name }} &lt;{{ player.email or 'email missing' }}&gt;{{ ', ' if not loop.last else '' }}
+    {% else %}No YES players.{% endfor %}
+  </p>
+  <iframe class="email-frame" title="HTML team email preview" sandbox="" srcdoc="{{ mail.html }}"></iframe>
+  <details><summary>Plain text version</summary><pre class="email-text">{{ mail.text }}</pre></details>
+</section>
+{% endblock %}

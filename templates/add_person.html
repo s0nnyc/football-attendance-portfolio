@@ -1,0 +1,43 @@
+{% extends "layout.html" %}
+
+{% block content %}
+<section class="card">
+  <div class="admin-header">
+    <h2>Add player</h2>
+    <a href="{{ url_for('index') }}" class="ghost">Back</a>
+  </div>
+
+  {% if not unlocked %}
+    <p class="muted">Unlock required to add a new player. Too many bad PIN attempts trigger a temporary lock.</p>
+    <form method="post" class="form">
+      {{ csrf_field()|safe }}
+      <input type="hidden" name="action" value="unlock">
+      <label>
+        Add PIN
+        <input type="password" name="pin" autocomplete="off" required>
+      </label>
+      <div class="actions">
+        <button type="submit" class="primary">Unlock</button>
+      </div>
+    </form>
+  {% else %}
+    <p class="muted">Unlocked for {{ player_add_idle_seconds }} seconds of activity.</p>
+    <form method="post" class="form admin-inline add-player-public">
+      {{ csrf_field()|safe }}
+      <input type="hidden" name="action" value="add">
+      <input type="text" name="first_name" placeholder="First name" required>
+      <input type="text" name="surname" placeholder="Surname" required>
+      <input type="number" name="score" min="1" max="5" placeholder="Rating (1-5)" title="Rating (1-5)" required>
+      <button type="submit" class="primary">Add</button>
+    </form>
+    <div class="actions add-player-lock-row">
+      <div class="muted rating-hint">Rating: 1 = amateur, 5 = Maradona.</div>
+      <form method="post">
+        {{ csrf_field()|safe }}
+        <input type="hidden" name="action" value="lock">
+        <button type="submit" class="ghost">Lock/Logout</button>
+      </form>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

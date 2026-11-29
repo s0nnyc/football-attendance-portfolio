@@ -1,0 +1,82 @@
+{% extends "layout.html" %}
+
+{% block content %}
+<section class="card">
+  <div class="admin-header">
+    <h2>Match {{ match.match_date }}</h2>
+  </div>
+
+  <div class="meta">
+    Winner: <strong>{{ match.winner|upper }}</strong>
+  </div>
+
+  <div class="teams" style="border-top: none; padding-top: 0; margin-top: 12px;">
+    <div class="teams-meta meta">
+      Dark: {{ teams['totals']['dark'] }} · White: {{ teams['totals']['white'] }} · Diff: {{ teams['totals']['diff'] }}
+    </div>
+    <div class="teams-grid">
+      <div class="team-card">
+        <div class="team-title team-dark">DARK</div>
+        <ul>
+          {% for p in teams['team_dark'] %}
+            <li>
+              <span>{{ p['name'] }}</span>
+              {% if p['gk'] %}<span class="badge">GK</span>{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+      <div class="team-card">
+        <div class="team-title team-white">WHITE</div>
+        <ul>
+          {% for p in teams['team_white'] %}
+            <li>
+              <span>{{ p['name'] }}</span>
+              {% if p['gk'] %}<span class="badge">GK</span>{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Roster snapshot</h2>
+  <div class="roster">
+    <div>
+      <h3>Yes</h3>
+      <ul>
+        {% for p in roster if p.status == 'yes' %}
+          <li>
+            <span>{{ p.name }}</span>
+            {% if p.gk %}<span class="badge">GK</span>{% endif %}
+          </li>
+        {% else %}
+          <li class="muted">None.</li>
+        {% endfor %}
+      </ul>
+    </div>
+    <div>
+      <h3>Waiting</h3>
+      <ul>
+        {% for p in roster if p.status == 'wait' %}
+          <li><span>{{ p.name }}</span></li>
+        {% else %}
+          <li class="muted">None.</li>
+        {% endfor %}
+      </ul>
+    </div>
+    <div>
+      <h3>No</h3>
+      <ul>
+        {% for p in roster if p.status == 'no' %}
+          <li><span>{{ p.name }}</span></li>
+        {% else %}
+          <li class="muted">None.</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+</section>
+{% endblock %}

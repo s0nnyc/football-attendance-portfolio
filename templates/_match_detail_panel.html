@@ -1,0 +1,92 @@
+<div class="panel-header">
+  <div>
+    <div class="panel-title">Match {{ match.match_date }}</div>
+    <div class="meta">Winner: <strong>{{ match.winner|upper }}</strong></div>
+    {% if match.wl_applied %}
+      <div class="meta">W/L updated</div>
+    {% else %}
+      <div class="meta">W/L not updated</div>
+    {% endif %}
+  </div>
+  <button type="button" class="ghost small" data-panel-close>Close</button>
+</div>
+
+{% if not match.wl_applied %}
+  {% if session.get('is_admin') and match.winner|lower in ['dark', 'white'] %}
+    <div class="panel-actions">
+      <form method="post" action="{{ url_for('admin_actions') }}" class="inline-form">
+        {{ csrf_field()|safe }}
+        <input type="hidden" name="action" value="match_apply_wl">
+        <input type="hidden" name="match_id" value="{{ match.id }}">
+        <button type="submit" class="primary small">Apply W/L (+1 winners, -1 losers)</button>
+      </form>
+    </div>
+  {% endif %}
+{% endif %}
+
+<div class="teams" style="border-top: none; padding-top: 0; margin-top: 12px;">
+  <div class="teams-meta meta">
+    Dark: {{ teams['totals']['dark'] }} · White: {{ teams['totals']['white'] }} · Diff: {{ teams['totals']['diff'] }}
+  </div>
+  <div class="teams-grid">
+    <div class="team-card">
+      <div class="team-title team-dark">DARK</div>
+      <ul>
+        {% for p in teams['team_dark'] %}
+          <li>
+            <span>{{ p['name'] }}</span>
+            {% if p['gk'] %}<span class="badge">GK</span>{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    </div>
+    <div class="team-card">
+      <div class="team-title team-white">WHITE</div>
+      <ul>
+        {% for p in teams['team_white'] %}
+          <li>
+            <span>{{ p['name'] }}</span>
+            {% if p['gk'] %}<span class="badge">GK</span>{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="panel-subtitle">Roster snapshot</div>
+<div class="roster">
+  <div>
+    <h3>Yes</h3>
+    <ul>
+      {% for p in roster if p.status == 'yes' %}
+        <li>
+          <span>{{ p.name }}</span>
+          {% if p.gk %}<span class="badge">GK</span>{% endif %}
+        </li>
+      {% else %}
+        <li class="muted">None.</li>
+      {% endfor %}
+    </ul>
+  </div>
+  <div>
+    <h3>Waiting</h3>
+    <ul>
+      {% for p in roster if p.status == 'wait' %}
+        <li><span>{{ p.name }}</span></li>
+      {% else %}
+        <li class="muted">None.</li>
+      {% endfor %}
+    </ul>
+  </div>
+  <div>
+    <h3>No</h3>
+    <ul>
+      {% for p in roster if p.status == 'no' %}
+        <li><span>{{ p.name }}</span></li>
+      {% else %}
+        <li class="muted">None.</li>
+      {% endfor %}
+    </ul>
+  </div>
+</div>

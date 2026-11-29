@@ -1,0 +1,47 @@
+{% extends "layout.html" %}
+
+{% block content %}
+<section class="card">
+  <div class="admin-header">
+    <div>
+      <h2>Site settings</h2>
+      <div class="meta">Saved in the SQLite database and applied immediately.</div>
+    </div>
+  </div>
+
+  <form method="post" action="{{ url_for('admin_settings') }}" class="form settings-form">
+    {{ csrf_field()|safe }}
+    <div class="settings-grid">
+      <label>
+        Page title
+        <input type="text" name="page_title" value="{{ config.page_title }}" required>
+      </label>
+      <label>
+        Hero eyebrow
+        <input type="text" name="hero_eyebrow" value="{{ config.hero_eyebrow }}">
+      </label>
+      <label>
+        Hero title
+        <input type="text" name="hero_title" value="{{ config.hero_title }}" required>
+      </label>
+      <label>
+        Hero subtitle
+        <input type="text" name="hero_subtitle" value="{{ config.hero_subtitle }}">
+      </label>
+      <label>
+        Max YES roster
+        <input type="number" name="max_roster_yes" min="1" max="99" value="{{ config.max_roster_yes }}" required>
+      </label>
+      <label>
+        Match fee (€)
+        <input type="number" name="match_fee_eur" min="0" step="0.01" value="{{ config.match_fee_eur }}" required>
+      </label>
+    </div>
+
+    <div class="actions">
+      <button type="submit" class="primary">Save settings</button>
+      <a class="ghost" href="{{ url_for('admin_page') }}">Back to admin</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

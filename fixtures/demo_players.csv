@@ -1,0 +1,21 @@
+name,email,score,status,gk,paid
+Player 01,player1@example.com,5,yes,1,1
+Player 02,player2@example.com,4,yes,1,0
+Player 03,player3@example.com,3,yes,0,1
+Player 04,player4@example.com,2,yes,0,0
+Player 05,player5@example.com,4,yes,0,1
+Player 06,player6@example.com,3,yes,0,0
+Player 07,player7@example.com,5,yes,0,1
+Player 08,player8@example.com,2,yes,0,0
+Player 09,player9@example.com,4,yes,0,1
+Player 10,player10@example.com,3,yes,0,0
+Player 11,player11@example.com,5,yes,0,1
+Player 12,player12@example.com,2,yes,0,0
+Player 13,player13@example.com,4,yes,0,1
+Player 14,player14@example.com,3,yes,0,0
+Player 15,player15@example.com,1,yes,0,1
+Player 16,player16@example.com,3,yes,0,0
+Player 17,player17@example.com,2,wait,0,0
+Player 18,player18@example.com,4,wait,0,0
+Player 19,player19@example.com,3,no,0,0
+Player 20,player20@example.com,2,,0,0

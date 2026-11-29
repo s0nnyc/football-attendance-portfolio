@@ -1,0 +1,480 @@
+{% extends "layout.html" %}
+
+{% block content %}
+<section class="content-switch">
+  <input class="view-radio" type="radio" name="view" id="view-signup" checked>
+  <input class="view-radio" type="radio" name="view" id="view-info">
+
+  <div class="view-toggle" role="tablist" aria-label="Page view">
+    <label class="view-tab" for="view-signup">Sign up</label>
+    <label class="view-tab" for="view-info">Teams and roster</label>
+  </div>
+
+  <div class="panels">
+    <div class="card name-card panel panel-signup">
+      <div class="panel-header signup-header">
+        <div>
+          <div class="panel-kicker">Player signup</div>
+          <div class="matchday-heading signup-matchday-heading">
+            <h2 class="panel-title">Choose your name</h2>
+            <span class="matchday-date"><span>MATCHDAY:</span> {{ matchday_label }}</span>
+          </div>
+        </div>
+        <div class="meta">
+          {% if locked %}
+            Signups are locked. If you need a change, reply to the admin message.
+          {% else %}
+            Tap <strong>Me</strong>, then pick your status.
+          {% endif %}
+        </div>
+      </div>
+      <div class="name-picker">
+        <div class="name-picker-tools">
+          <input id="name-filter" type="search" placeholder="Search your name" autocomplete="off" aria-label="Search your name" />
+          <a class="ghost add-player-btn" href="{{ url_for('add_person') }}">
+            <span class="label-full">Add new player</span>
+            <span class="label-short">Add</span>
+          </a>
+        </div>
+        <div class="name-list" id="name-list">
+          {% for p in people %}
+            <div class="name-row" data-name="{{ p.name|lower }}" data-person-id="{{ p.id }}">
+              <div class="name-main">
+                <div class="name-text">{{ p.name }}</div>
+                {% if p.status %}
+                  <div class="meta" data-player-current>Current: {{ p.status|upper }}{% if p.gk %} · GK{% endif %}</div>
+                {% endif %}
+              </div>
+              <div class="name-actions">
+                <button type="button" class="ghost small me-select" title="This is me">Me</button>
+                <form method="post" action="{{ url_for('update') }}" class="inline-form me-actions">
+                  {{ csrf_field()|safe }}
+                  <input type="hidden" name="person_id" value="{{ p.id }}">
+                  <button
+                    type="submit"
+                    name="action"
+                    value="yes"
+                    class="action-btn small action-yes {% if p.status == 'yes' %}is-yes{% endif %}"
+                    title="Yes"
+                    {% if locked %}disabled{% endif %}
+                  >Y</button>
+                  <button
+                    type="submit"
+                    name="action"
+                    value="no"
+                    class="action-btn small action-no {% if p.status == 'no' %}is-no{% endif %}"
+                    title="No"
+                    {% if locked %}disabled{% endif %}
+                  >N</button>
+                  <button
+                    type="submit"
+                    name="action"
+                    value="clear"
+                    title="Clear"
+                    class="action-btn small action-clear"
+                    {% if locked %}disabled{% endif %}
+                  >X</button>
+                  <button
+                    type="submit"
+                    name="action"
+                    value="gk"
+                    title="Goalkeeper"
+                    class="action-btn small action-gk {% if p.gk %}is-gk{% endif %}"
+                    {% if locked %}disabled{% endif %}
+                  >GK</button>
+                </form>
+                <button type="button" class="ghost small me-switch" title="Switch user">Switch</button>
+              </div>
+            </div>
+          {% else %}
+            <div class="muted">No players available.</div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+
+    <div class="card roster-card panel panel-info">
+      {% if teams %}
+        <div class="panel-header">
+          <div class="matchday-heading">
+            <h2 class="panel-title">Balanced teams</h2>
+            <span class="matchday-date"><span>MATCHDAY:</span> {{ matchday_label }}</span>
+          </div>
+        </div>
+
+        <div class="teams teams-top">
+          <div class="teams-meta meta">
+            Dark: {{ teams['totals']['dark'] }} · White: {{ teams['totals']['white'] }} · Diff: {{ teams['totals']['diff'] }}
+          </div>
+          <div class="teams-grid">
+            <div class="team-card">
+              <div class="team-title"><span class="winner-pill winner-dark">DARK</span></div>
+              <ul>
+                {% for p in teams['team_dark'] %}
+                  <li>
+                    <span>{{ p['name'] }}</span>
+                    {% if p['gk'] %}<span class="badge">GK</span>{% endif %}
+                  </li>
+                {% endfor %}
+              </ul>
+            </div>
+            <div class="team-card">
+              <div class="team-title"><span class="winner-pill winner-white">WHITE</span></div>
+              <ul>
+                {% for p in teams['team_white'] %}
+                  <li>
+                    <span>{{ p['name'] }}</span>
+                    {% if p['gk'] %}<span class="badge">GK</span>{% endif %}
+                  </li>
+                {% endfor %}
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-separator"></div>
+      {% endif %}
+
+      <div class="matchday-heading">
+        <h2 class="panel-title">Current roster</h2>
+        {% if not teams %}
+          <span class="matchday-date"><span>MATCHDAY:</span> {{ matchday_label }}</span>
+        {% endif %}
+      </div>
+      <div class="roster">
+        <div>
+          <div class="roster-head"><span class="stat stat-yes">Yes: <span data-count="yes">{{ counts.yes }}</span></span></div>
+          <ul data-roster-list="yes">
+            {% for p in people if p.status == 'yes' %}
+              <li>
+                <span>{{ p.name }}</span>
+                {% if p.gk %}
+                  <span class="badge">GK</span>
+                {% endif %}
+              </li>
+            {% else %}
+              <li class="muted">No confirmations yet.</li>
+            {% endfor %}
+          </ul>
+        </div>
+        <div>
+          <div class="roster-head"><span class="stat stat-wait">Waiting: <span data-count="wait">{{ counts.wait }}</span></span></div>
+          <ul data-roster-list="wait">
+            {% for p in people if p.status == 'wait' %}
+              <li>
+                <span>{{ p.name }}</span>
+                <span class="badge">WAIT</span>
+              </li>
+            {% else %}
+              <li class="muted">No one waiting.</li>
+            {% endfor %}
+          </ul>
+        </div>
+        <div>
+          <div class="roster-head"><span class="stat stat-no">No: <span data-count="no">{{ counts.no }}</span></span></div>
+          <ul data-roster-list="no">
+            {% for p in people if p.status == 'no' %}
+              <li>
+                <span>{{ p.name }}</span>
+              </li>
+            {% else %}
+              <li class="muted">No declines.</li>
+            {% endfor %}
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  (() => {
+    const STORAGE_KEY = 'footballAttendance.mePersonId';
+    const filter = document.getElementById('name-filter');
+    const list = document.getElementById('name-list');
+    const card = document.querySelector('.panel-signup.name-card');
+    if (!list || !card) return;
+
+    const rows = Array.from(list.querySelectorAll('.name-row'));
+    let saving = false;
+
+    const getMeId = () => {
+      try {
+        return (localStorage.getItem(STORAGE_KEY) || '').trim();
+      } catch {
+        return '';
+      }
+    };
+
+    const setMeId = (id) => {
+      try {
+        localStorage.setItem(STORAGE_KEY, String(id));
+      } catch {}
+      render();
+      applyFilter();
+    };
+
+    const clearMeId = () => {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {}
+      render();
+      applyFilter();
+    };
+
+    const render = () => {
+      const meId = getMeId();
+      let hasMe = false;
+      rows.forEach((row) => {
+        const id = row.getAttribute('data-person-id') || '';
+        const isMe = Boolean(meId) && id === meId;
+        row.classList.toggle('is-me', isMe);
+        hasMe = hasMe || isMe;
+      });
+
+      // If the stored ID no longer exists (archived/removed), clear it.
+      if (meId && !hasMe) {
+        try {
+          localStorage.removeItem(STORAGE_KEY);
+        } catch {}
+      }
+
+      card.classList.toggle('has-me', Boolean(meId) && hasMe);
+    };
+
+    const applyFilter = () => {
+      if (!filter) return;
+      const q = (filter.value || '').trim().toLowerCase();
+      const meId = getMeId();
+      rows.forEach((row) => {
+        const name = row.getAttribute('data-name') || '';
+        const id = row.getAttribute('data-person-id') || '';
+        const keepMeVisible = Boolean(meId) && id === meId;
+        row.style.display = keepMeVisible || !q || name.includes(q) ? '' : 'none';
+      });
+    };
+
+    const showAlert = (message, category = 'success') => {
+      if (!message) return;
+      let alerts = document.querySelector('.alerts');
+      if (!alerts) {
+        alerts = document.createElement('div');
+        alerts.className = 'alerts';
+        const stats = document.querySelector('.stats-bar');
+        const page = document.querySelector('.page');
+        if (stats?.parentNode) {
+          stats.insertAdjacentElement('afterend', alerts);
+        } else if (page) {
+          page.insertBefore(alerts, page.firstElementChild?.nextSibling || null);
+        }
+      }
+      alerts.replaceChildren();
+      const alert = document.createElement('div');
+      alert.className = `alert ${category}`;
+      alert.textContent = message;
+      alerts.appendChild(alert);
+    };
+
+    const formatStatus = (status, gk) => {
+      if (!status) return '';
+      return `Current: ${String(status).toUpperCase()}${gk ? ' · GK' : ''}`;
+    };
+
+    const makeRosterItem = (person, status) => {
+      const li = document.createElement('li');
+      const name = document.createElement('span');
+      name.textContent = person.name;
+      li.appendChild(name);
+      if (person.gk && status === 'yes') {
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = 'GK';
+        li.appendChild(badge);
+      }
+      if (status === 'wait') {
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = 'WAIT';
+        li.appendChild(badge);
+      }
+      return li;
+    };
+
+    const makeEmptyRosterItem = (message) => {
+      const li = document.createElement('li');
+      li.className = 'muted';
+      li.textContent = message;
+      return li;
+    };
+
+    const renderRosterList = (people, status, emptyMessage) => {
+      const listEl = document.querySelector(`[data-roster-list="${status}"]`);
+      if (!listEl) return;
+      listEl.textContent = '';
+      const matching = people.filter((person) => person.status === status);
+      if (!matching.length) {
+        listEl.appendChild(makeEmptyRosterItem(emptyMessage));
+        return;
+      }
+      matching.forEach((person) => listEl.appendChild(makeRosterItem(person, status)));
+    };
+
+    const applyState = (state) => {
+      const counts = state?.counts || {};
+      Object.entries(counts).forEach(([key, value]) => {
+        document.querySelectorAll(`[data-count="${key}"]`).forEach((el) => {
+          el.textContent = value;
+        });
+      });
+
+      const people = state?.people || [];
+      if (people.length !== rows.length || people.some((person) => !list.querySelector(`.name-row[data-person-id="${person.id}"]`))) {
+        location.reload();
+        return;
+      }
+
+      const locked = Boolean(state?.locked);
+      const statusChip = document.querySelector('.status-chip');
+      if (statusChip) {
+        statusChip.classList.toggle('locked', locked);
+        statusChip.classList.toggle('open', !locked);
+        statusChip.textContent = locked ? 'Signup Locked' : 'Signup Open';
+      }
+
+      people.forEach((person) => {
+        const row = list.querySelector(`.name-row[data-person-id="${person.id}"]`);
+        if (!row) return;
+
+        row.querySelectorAll('.action-btn').forEach((button) => {
+          button.classList.toggle('is-yes', button.value === 'yes' && person.status === 'yes');
+          button.classList.toggle('is-no', button.value === 'no' && person.status === 'no');
+          button.classList.toggle('is-gk', button.value === 'gk' && person.gk);
+        });
+
+        const main = row.querySelector('.name-main');
+        let meta = row.querySelector('[data-player-current]');
+        const statusText = formatStatus(person.status, person.gk);
+        if (statusText) {
+          if (!meta) {
+            meta = document.createElement('div');
+            meta.className = 'meta';
+            meta.setAttribute('data-player-current', '');
+            main?.appendChild(meta);
+          }
+          meta.textContent = statusText;
+        } else {
+          meta?.remove();
+        }
+
+        row.querySelectorAll('.me-actions button').forEach((button) => {
+          button.disabled = locked;
+        });
+      });
+
+      renderRosterList(people, 'yes', 'No confirmations yet.');
+      renderRosterList(people, 'wait', 'No one waiting.');
+      renderRosterList(people, 'no', 'No declines.');
+    };
+
+    const postForm = (form, formData) => new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const action = form.getAttribute('action') || '/update';
+      xhr.open('POST', action, true);
+      xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+      xhr.setRequestHeader('X-CSRF-Token', window.__csrfToken || '');
+      xhr.onload = () => resolve({
+        ok: xhr.status >= 200 && xhr.status < 300,
+        status: xhr.status,
+        text: xhr.responseText || '',
+      });
+      xhr.onerror = () => reject(new Error('network'));
+      xhr.ontimeout = () => reject(new Error('timeout'));
+      xhr.timeout = 15000;
+      xhr.send(formData);
+    });
+
+    list.addEventListener('submit', async (e) => {
+      const form = e.target.closest('.me-actions');
+      if (!form) return;
+      e.preventDefault();
+
+      const submitter = e.submitter;
+      const formData = new FormData(form);
+      if (submitter?.name) formData.set(submitter.name, submitter.value);
+      form.querySelectorAll('button').forEach((button) => {
+        button.disabled = true;
+      });
+      saving = true;
+
+      try {
+        const res = await postForm(form, formData);
+        const text = res.text;
+        let payload = null;
+        try {
+          payload = text ? JSON.parse(text) : null;
+        } catch {
+          showAlert(`Could not save. The server returned an unexpected response (${res.status}).`, 'error');
+          return;
+        }
+        if (payload?.people && payload?.counts) {
+          try {
+            applyState(payload);
+          } catch (err) {
+            console.error('Could not refresh signup view', err);
+            showAlert('Saved, but the page could not refresh automatically. Reload to see the latest roster.', 'success');
+            return;
+          }
+        }
+        showAlert(payload.message || (res.ok ? 'Saved.' : 'Could not save.'), payload.category || (res.ok ? 'success' : 'error'));
+      } catch (err) {
+        showAlert(`Could not save. Request failed (${err?.message || 'network'}).`, 'error');
+      } finally {
+        saving = false;
+        const isLocked = document.querySelector('.status-chip')?.classList.contains('locked');
+        form.querySelectorAll('button').forEach((button) => {
+          button.disabled = Boolean(isLocked);
+        });
+      }
+    });
+
+    list.addEventListener('click', (e) => {
+      const select = e.target.closest('.me-select');
+      if (select) {
+        const row = select.closest('.name-row');
+        const id = row?.getAttribute('data-person-id');
+        if (id) setMeId(id);
+        e.preventDefault();
+        return;
+      }
+
+      const sw = e.target.closest('.me-switch');
+      if (sw) {
+        clearMeId();
+        e.preventDefault();
+      }
+    });
+
+    if (filter) filter.addEventListener('input', applyFilter);
+
+    render();
+    applyFilter();
+
+    const refreshState = async () => {
+      if (saving || document.hidden) return;
+      try {
+        const res = await fetch('{{ url_for("api_attendance_state") }}', {
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        applyState(await res.json());
+      } catch {}
+    };
+
+    setInterval(refreshState, 30000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshState();
+    });
+  })();
+</script>
+{% endblock %}

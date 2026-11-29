@@ -1,0 +1,382 @@
+{% extends "layout.html" %}
+
+{% block content %}
+<section class="card">
+  <div class="admin-header">
+    <h2>Admin</h2>
+  </div>
+
+  {% if not is_admin %}
+    <form method="post" action="{{ url_for('admin_login') }}" class="form" style="max-width: 420px;">
+      {{ csrf_field()|safe }}
+      <label>
+        Admin PIN
+        <input type="password" name="pin" required>
+      </label>
+      <button type="submit" class="primary">Unlock</button>
+    </form>
+  {% else %}
+    <div class="meta" style="margin: 8px 0 14px 0;">
+      Total: {{ counts.total }} · Yes: {{ counts.yes }} · Waiting: {{ counts.wait }} · No: {{ counts.no }} · Unanswered: {{ counts.pending }}
+    </div>
+
+    <div class="admin-action-row">
+      <div class="admin-action-bubble admin-action-bubble-main">
+        <div class="actions admin-primary-actions">
+          <form method="post" action="{{ url_for('admin_actions') }}" class="actions">
+            {{ csrf_field()|safe }}
+            <button type="submit" name="action" value="lock">Lock</button>
+            <button type="submit" name="action" value="unlock">Unlock</button>
+            <button type="submit" name="action" value="teams_generate" class="primary">Generate teams</button>
+          </form>
+          <a class="ghost" href="{{ url_for('finance_page') }}">Finance</a>
+          <a class="ghost" href="{{ url_for('matches') }}">Match history</a>
+          <a class="ghost" href="{{ url_for('admin_roster') }}">Manage roster</a>
+          <a class="ghost" href="{{ url_for('admin_settings') }}">Settings</a>
+        </div>
+      </div>
+
+      <div class="admin-action-bubble admin-action-bubble-danger">
+        <div class="actions admin-danger-actions">
+          <form method="post" action="{{ url_for('admin_actions') }}">
+            {{ csrf_field()|safe }}
+            <button
+              type="submit"
+              name="action"
+              value="clear"
+              class="danger-soft"
+              onclick="return confirm('Clear roster attendance states? This cannot be undone.');"
+            >
+              Clear roster
+            </button>
+          </form>
+          <form method="post" action="{{ url_for('admin_actions') }}">
+            {{ csrf_field()|safe }}
+            <button
+              type="submit"
+              name="action"
+              value="teams_clear"
+              class="danger-soft"
+              onclick="return confirm('Clear generated teams? This cannot be undone.');"
+            >
+              Clear teams
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <section class="workflow-card">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Friday workflow</h2>
+          <div class="meta">Recommended order. Steps are advisory; admin controls remain available for recovery.</div>
+        </div>
+      </div>
+      <div class="workflow-list">
+        {% for step in workflow %}
+          <div class="workflow-step workflow-{{ step.status }}">
+            <div class="workflow-status">{{ '✓' if step.status == 'done' else ('!' if step.status == 'todo' else '·') }}</div>
+            <div>
+              <div class="workflow-title">{{ step.label }}</div>
+              <div class="meta">{{ step.detail }}</div>
+            </div>
+            {% if step.action %}
+              <form method="post" action="{{ url_for('admin_actions') }}">
+                {{ csrf_field()|safe }}
+                <button
+                  type="submit"
+                  name="action"
+                  value="{{ step.action }}"
+                  class="{{ 'danger-soft' if step.danger else ('success-soft' if step.success else 'ghost') }} small"
+                  {% if step.status == 'blocked' %}disabled{% endif %}
+                  {% if step.danger %}
+                    onclick="return confirm('Create a backup and clear roster attendance states?');"
+                  {% endif %}
+                >{{ step.button }}</button>
+              </form>
+            {% elif step.href %}
+              <a class="ghost small" href="{{ step.href }}">{{ step.button }}</a>
+            {% elif step.button %}
+              <button
+                type="button"
+                class="{{ 'success-soft' if step.success else 'ghost' }} small"
+                disabled
+              >{{ step.button }}</button>
+            {% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="backup-card">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Database backups</h2>
+          <div class="meta">Manual restore creates a safety backup first. Destructive actions also create backups automatically.</div>
+        </div>
+        <form method="post" action="{{ url_for('admin_actions') }}">
+          {{ csrf_field()|safe }}
+          <button type="submit" name="action" value="backup_create" class="ghost small">Create backup</button>
+        </form>
+      </div>
+      {% if backups %}
+        <form method="post" action="{{ url_for('admin_actions') }}" class="backup-restore">
+          {{ csrf_field()|safe }}
+          <select name="backup_name" required>
+            {% for backup in backups %}
+              <option value="{{ backup.name }}">{{ backup.modified }} · {{ backup.name }} · {{ backup.size_kb }} KB</option>
+            {% endfor %}
+          </select>
+          <button
+            type="submit"
+            name="action"
+            value="backup_restore"
+            class="danger-soft"
+            onclick="return confirm('Restore selected DB backup? Current DB will first be backed up for safety.');"
+          >Restore selected</button>
+        </form>
+      {% else %}
+        <div class="muted">No backups available yet.</div>
+      {% endif %}
+    </section>
+
+    {% if teams %}
+      <div class="teams-meta meta" style="margin-top: 6px;">
+        Dark: {{ teams['totals']['dark'] }} · White: {{ teams['totals']['white'] }} · Diff: {{ teams['totals']['diff'] }}
+      </div>
+
+      <div class="teams" style="border-top: none; padding-top: 0; margin-top: 12px;">
+        <div class="teams-grid">
+          <div class="team-card">
+            <div class="team-title"><span class="winner-pill winner-dark">DARK</span></div>
+            <ul>
+              {% for p in teams['team_dark'] %}
+                <li>
+                  <span>{{ p['name'] }}</span>
+                  <span class="roster-badges">
+                    <span class="badge rating-badge" title="Total rating" aria-label="Total rating">{{ "%.1f"|format(p['score'] or 0) }}</span>
+                    {% if p['gk'] %}<span class="badge">GK</span>{% endif %}
+                  </span>
+                </li>
+              {% endfor %}
+            </ul>
+          </div>
+          <div class="team-card">
+            <div class="team-title"><span class="winner-pill winner-white">WHITE</span></div>
+            <ul>
+              {% for p in teams['team_white'] %}
+                <li>
+                  <span>{{ p['name'] }}</span>
+                  <span class="roster-badges">
+                    <span class="badge rating-badge" title="Total rating" aria-label="Total rating">{{ "%.1f"|format(p['score'] or 0) }}</span>
+                    {% if p['gk'] %}<span class="badge">GK</span>{% endif %}
+                  </span>
+                </li>
+              {% endfor %}
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="actions" style="margin-top: 12px;">
+        <button type="button" class="ghost" data-copy-teams>Copy Facebook text</button>
+
+        <a class="primary" href="{{ url_for('email_preview') }}">Preview team email</a>
+
+        <form method="post" action="{{ url_for('admin_actions') }}" class="actions" style="gap: 10px;">
+          {{ csrf_field()|safe }}
+          <input type="date" name="match_date" required>
+          <select name="winner" required>
+            <option value="" selected disabled>Winner</option>
+            <option value="dark">DARK</option>
+            <option value="white">WHITE</option>
+            <option value="draw">DRAW</option>
+          </select>
+          <button type="submit" name="action" value="match_record" class="primary">Record match</button>
+        </form>
+      </div>
+
+      <script id="teams-data" type="application/json">{{ teams | tojson }}</script>
+      <script>
+        const introLines = [
+          "Friday football: where tactics go to die and friendships get stronger.",
+          "Matchday roll call. If you’re late, you’re automatically in the subs… emotionally.",
+          "Today’s strategy: vibes, hydration, and pretending we stretched.",
+          "Two teams enter. One team leaves. Everyone complains about the refs.",
+          "If you hear someone shouting 'man on', it’s probably too late.",
+          "No VAR, no mercy. Let’s go.",
+          "Boots on, excuses ready. Here we go.",
+          "Who needs formation when you have chaos and one guy still warming up in jeans?",
+        ];
+
+        const formatTeamList = (label, players) => {
+          const lines = [`# ${label}`];
+          (players || []).forEach((p, idx) => {
+            const name = (p && (p.name || p['name'])) ? (p.name || p['name']) : '';
+            const isGk = !!(p && (p.gk || p['gk']));
+            const suffix = isGk ? " (GK)" : "";
+            lines.push(`${idx + 1} ${name}${suffix}`);
+          });
+          return lines.join("\n");
+        };
+
+        const copyText = async (text) => {
+          try {
+            await navigator.clipboard.writeText(text);
+            return true;
+          } catch {
+            try {
+              const ta = document.createElement('textarea');
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.style.position = 'fixed';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+              return true;
+            } catch {
+              return false;
+            }
+          }
+        };
+
+        const getTeamsData = () => {
+          const el = document.getElementById('teams-data');
+          if (!el) return null;
+          try { return JSON.parse(el.textContent || 'null'); } catch { return null; }
+        };
+
+        const copyBtn = document.querySelector('[data-copy-teams]');
+        if (copyBtn) {
+          copyBtn.addEventListener('click', async () => {
+            const teams = getTeamsData();
+            if (!teams) return;
+
+            const dark = teams.team_dark || teams['team_dark'] || [];
+            const white = teams.team_white || teams['team_white'] || [];
+            const dateInput = document.querySelector('input[name="match_date"]');
+            const matchDate = dateInput && dateInput.value ? dateInput.value : "";
+
+            const intro = introLines[Math.floor(Math.random() * introLines.length)];
+            const title = matchDate ? `${intro} (${matchDate})` : intro;
+
+            const text = [
+              title,
+              "",
+              formatTeamList("WHITE", white),
+              "",
+              "====================",
+              "",
+              formatTeamList("DARK", dark),
+            ].join("\n");
+
+            const ok = await copyText(text);
+            if (ok) {
+              const prev = copyBtn.textContent;
+              copyBtn.textContent = "Copied";
+              setTimeout(() => { copyBtn.textContent = prev; }, 1200);
+            } else {
+              window.prompt("Copy this text:", text);
+            }
+          });
+        }
+      </script>
+    {% else %}
+      <div class="muted" style="margin-top: 10px;">Generate teams to enable match recording and Facebook export.</div>
+    {% endif %}
+
+    <h1 class="panel-title" style="margin-top: 20px;">Current roster</h1>
+    <div class="roster">
+      <div>
+        <h3>Yes</h3>
+        <ul>
+          {% for p in people if p.status == 'yes' %}
+            <li>
+              <span>{{ p.name }}</span>
+              {% if teams or p.gk %}
+                <span class="roster-badges">
+                  {% if teams %}<span class="badge rating-badge" title="Total rating" aria-label="Total rating">{{ "%.1f"|format(p.total_score or 0) }}</span>{% endif %}
+                  {% if p.gk %}<span class="badge">GK</span>{% endif %}
+                </span>
+              {% endif %}
+            </li>
+          {% else %}
+            <li class="muted">None.</li>
+          {% endfor %}
+        </ul>
+      </div>
+      <div>
+        <h3>Waiting</h3>
+        <ul>
+          {% for p in people if p.status == 'wait' %}
+            <li>
+              <span>{{ p.name }}</span>
+              {% if teams %}<span class="badge rating-badge" title="Total rating" aria-label="Total rating">{{ "%.1f"|format(p.total_score or 0) }}</span>{% endif %}
+            </li>
+          {% else %}
+            <li class="muted">None.</li>
+          {% endfor %}
+        </ul>
+      </div>
+      <div>
+        <h3>No</h3>
+        <ul>
+          {% for p in people if p.status == 'no' %}
+            <li>
+              <span>{{ p.name }}</span>
+              {% if teams %}<span class="badge rating-badge" title="Total rating" aria-label="Total rating">{{ "%.1f"|format(p.total_score or 0) }}</span>{% endif %}
+            </li>
+          {% else %}
+            <li class="muted">None.</li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+
+    <form method="post" action="{{ url_for('admin_logout') }}" style="margin-top: 16px;">
+      {{ csrf_field()|safe }}
+      <button type="submit" class="ghost">Log out</button>
+    </form>
+
+    <script>
+      (() => {
+        const idleMs = ({{ admin_idle_seconds|default(300)|int }} * 1000);
+        let timer = null;
+
+        const logout = () => {
+          fetch('{{ url_for("admin_logout") }}', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'X-Requested-With': 'XMLHttpRequest',
+              'X-CSRF-Token': window.__csrfToken || '',
+            },
+            cache: 'no-store',
+          })
+          .catch(() => {})
+          .finally(() => {
+            const url = new URL('{{ url_for("admin_page") }}', location.origin);
+            url.searchParams.set('expired', '1');
+            url.searchParams.set('t', String(Date.now()));
+            location.replace(url.toString());
+          });
+        };
+
+        const bump = () => {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(logout, idleMs);
+        };
+
+        ['click', 'keydown', 'touchstart', 'mousemove', 'scroll'].forEach((ev) => {
+          window.addEventListener(ev, bump, { passive: true });
+        });
+
+        bump();
+      })();
+    </script>
+  {% endif %}
+</section>
+{% endblock %}
