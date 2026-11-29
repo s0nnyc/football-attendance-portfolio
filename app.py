@@ -8,7 +8,7 @@ import secrets
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session
+from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session, g, has_app_context
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 try:
@@ -156,7 +156,6 @@ def _inject_layout_counts():
         return {"back_href": back_href}
     conn = get_db()
     counts = get_counts(conn)
-    conn.close()
     return {
         "global_counts": counts,
         "back_href": back_href,
@@ -197,7 +196,20 @@ def health():
 
 
 def get_db():
-    return _get_db(DB_PATH)
+    """Reuse one connection per application context; callers outside Flask own theirs."""
+    if not has_app_context():
+        return _get_db(DB_PATH)
+    if "db" not in g:
+        g.db = _get_db(DB_PATH)
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(error=None):
+    conn = g.pop("db", None)
+    if conn is not None:
+        # SQLite close rolls back uncommitted work, including early error returns.
+        conn.close()
 
 
 def get_setting(conn, key: str, default: str | None = None) -> str | None:
@@ -240,7 +252,7 @@ def get_runtime_config(conn=None) -> dict:
     except (TypeError, ValueError, sqlite3.Error):
         return defaults
     finally:
-        if own_conn:
+        if own_conn and not has_app_context():
             conn.close()
 
 
@@ -775,29 +787,26 @@ def email_preview():
     if not is_admin():
         return redirect(url_for("admin_page"))
     conn = get_db()
+    teams_json = get_setting(conn, "teams_json", "") or ""
+    if not get_locked(conn) or not teams_json:
+        flash("Lock the roster and generate teams first.", "error")
+        return redirect(url_for("admin_page"))
     try:
-        teams_json = get_setting(conn, "teams_json", "") or ""
-        if not get_locked(conn) or not teams_json:
-            flash("Lock the roster and generate teams first.", "error")
-            return redirect(url_for("admin_page"))
-        try:
-            teams = json.loads(teams_json)
-        except json.JSONDecodeError:
-            teams = None
-        if not isinstance(teams, dict):
-            flash("Teams data is invalid. Re-generate teams.", "error")
-            return redirect(url_for("admin_page"))
-        recipients = conn.execute(
-            "SELECT p.name, p.email FROM people p JOIN attendance a ON a.person_id=p.id "
-            "WHERE p.archived=0 AND a.status='yes' ORDER BY p.name COLLATE NOCASE"
-        ).fetchall()
-        response = app.make_response(render_template(
-            "email_preview.html", mail=_build_teams_email(teams), recipients=recipients, locked=True
-        ))
-        response.headers["Cache-Control"] = "no-store"
-        return response
-    finally:
-        conn.close()
+        teams = json.loads(teams_json)
+    except json.JSONDecodeError:
+        teams = None
+    if not isinstance(teams, dict):
+        flash("Teams data is invalid. Re-generate teams.", "error")
+        return redirect(url_for("admin_page"))
+    recipients = conn.execute(
+        "SELECT p.name, p.email FROM people p JOIN attendance a ON a.person_id=p.id "
+        "WHERE p.archived=0 AND a.status='yes' ORDER BY p.name COLLATE NOCASE"
+    ).fetchall()
+    response = app.make_response(render_template(
+        "email_preview.html", mail=_build_teams_email(teams), recipients=recipients, locked=True
+    ))
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def parse_friday_date(date_str: str | None):
@@ -945,10 +954,7 @@ def get_public_attendance_state(conn) -> dict:
 @app.route("/api/attendance-state")
 def api_attendance_state():
     conn = get_db()
-    try:
-        payload = get_public_attendance_state(conn)
-    finally:
-        conn.close()
+    payload = get_public_attendance_state(conn)
     resp = jsonify(payload)
     resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -970,7 +976,6 @@ def index():
 
     teams_json = get_setting(conn, "teams_json", "")
     counts = get_counts(conn)
-    conn.close()
 
     teams = None
     if teams_json:
@@ -1003,6 +1008,8 @@ def update():
     gk_team = None
 
     conn = get_db()
+    # Reserve the write transaction before checking capacity or the roster lock.
+    conn.execute("BEGIN IMMEDIATE")
 
     def _collect_state():
         return get_public_attendance_state(conn)
@@ -1018,11 +1025,9 @@ def update():
 
     locked = get_locked(conn)
     if locked:
-        conn.close()
         return _finish(False, "List is locked. Ask admin to unlock.", "error", 409)
 
     if not person_id or status not in {"yes", "no", "clear"}:
-        conn.close()
         return _finish(False, "Please choose your name and respond with Yes/No/GK/Clear.", "error", 400)
 
     row = conn.execute(
@@ -1030,7 +1035,6 @@ def update():
         (person_id,),
     ).fetchone()
     if not row or row["archived"] == 1:
-        conn.close()
         return _finish(False, "That player is not available. Ask admin to restore them.", "error", 404)
 
     person_name = row["name"]
@@ -1048,7 +1052,7 @@ def update():
             "SELECT COUNT(*) AS c FROM attendance WHERE status='yes' AND person_id != ?",
             (person_id,),
         ).fetchone()["c"]
-        if yes_count >= MAX_ROSTER_YES:
+        if yes_count >= get_runtime_max_roster_yes(conn):
             status = "wait"
             wants_gk = False
             gk_team = None
@@ -1070,11 +1074,9 @@ def update():
         promote_waitlist(conn)
         conn.commit()
         response = _finish(True, "Cleared.", "success", include_state=True)
-        conn.close()
         return response
 
     if wants_gk and status != "yes":
-        conn.close()
         return _finish(False, "GK can only be set when response is YES.", "error", 400)
 
     if wants_gk:
@@ -1087,7 +1089,6 @@ def update():
             (person_id,),
         ).fetchone()["c"]
         if gk_count >= 2:
-            conn.close()
             return _finish(False, "Only two goalkeepers allowed.", "error", 409)
 
     conn.execute(
@@ -1115,7 +1116,6 @@ def update():
         else:
             success_message = "Saved."
     response = _finish(True, success_message, "success", include_state=True)
-    conn.close()
     return response
 
 
@@ -1204,7 +1204,6 @@ def add_person():
         (name,),
     ).fetchone()
     if exists:
-        conn.close()
         flash("Name already exists (possibly archived). Restore it from Admin → Manage roster.", "error")
         return redirect(url_for("add_person"))
     try:
@@ -1212,10 +1211,8 @@ def add_person():
         log_event(conn, name, "joined roster")
         conn.commit()
     except sqlite3.IntegrityError:
-        conn.close()
         flash("Name already exists.", "error")
         return redirect(url_for("add_person"))
-    conn.close()
     flash("Player added.", "success")
     return redirect(url_for("index"))
 
@@ -1225,7 +1222,6 @@ def admin_page():
     conn = get_db()
     locked = get_locked(conn)
     if not is_admin():
-        conn.close()
         if (request.args.get("expired") or "").strip() == "1":
             flash("Admin session expired. Please log in again.", "error")
         return render_template(
@@ -1253,7 +1249,6 @@ def admin_page():
         ORDER BY p.name COLLATE NOCASE
         """
     ).fetchall()
-    conn.close()
 
     total = len(rows)
     yes_count = sum(1 for r in rows if r["status"] == "yes")
@@ -1293,7 +1288,6 @@ def finance_page():
     conn = get_db()
     locked = get_locked(conn)
     if not is_finance():
-        conn.close()
         if (request.args.get("expired") or "").strip() == "1":
             flash("Finance session expired. Please log in again.", "error")
         return render_template(
@@ -1305,7 +1299,6 @@ def finance_page():
 
     rows = get_finance_rows(conn)
     match_fee_eur = get_runtime_match_fee_eur(conn)
-    conn.close()
 
     paid_count = sum(1 for r in rows if r["paid"])
     total = len(rows)
@@ -1380,7 +1373,6 @@ def admin_settings():
     conn = get_db()
     if request.method == "GET":
         config = get_runtime_config(conn)
-        conn.close()
         return render_template(
             "admin_settings.html",
             config=config,
@@ -1398,7 +1390,6 @@ def admin_settings():
     }
 
     if not values["page_title"] or not values["hero_title"]:
-        conn.close()
         flash("Page title and hero title are required.", "error")
         return redirect(url_for("admin_settings"))
 
@@ -1406,7 +1397,6 @@ def admin_settings():
         max_roster = max(1, min(99, int(float(values["max_roster_yes"]))))
         match_fee = max(0.0, float(values["match_fee_eur"]))
     except ValueError:
-        conn.close()
         flash("Max roster must be a number and match fee must be numeric.", "error")
         return redirect(url_for("admin_settings"))
 
@@ -1416,7 +1406,6 @@ def admin_settings():
         set_setting(conn, _setting_key(key), value)
     log_event(conn, "Admin", "updated site settings")
     conn.commit()
-    conn.close()
     flash("Settings saved.", "success")
     return redirect(url_for("admin_settings"))
 
@@ -1439,7 +1428,6 @@ def admin_actions():
         conn = get_db()
         log_event(conn, "Admin", f"created DB backup {path.name}")
         conn.commit()
-        conn.close()
         flash(f"Backup created: {path.name}", "success")
         return redirect(url_for("admin_page"))
 
@@ -1453,7 +1441,6 @@ def admin_actions():
         conn = get_db()
         log_event(conn, "Admin", f"restored DB backup {backup_name}")
         conn.commit()
-        conn.close()
         flash(f"Backup restored. Safety backup before restore: {pre_restore.name}", "success")
         return redirect(url_for("admin_page"))
 
@@ -1521,7 +1508,6 @@ def admin_actions():
         log_event(conn, "Admin", f"cleared teams (backup {backup_path.name})")
         flash(f"Teams cleared. Backup created: {backup_path.name}", "success")
     elif action in {"email_roster", "email_mark_sent", "email_mark_unsent"}:
-        conn.close()
         return redirect(url_for("email_preview"))
     elif action == "match_record":
         match_date = parse_friday_date(request.form.get("match_date"))
@@ -1578,6 +1564,8 @@ def admin_actions():
             flash("That match date already exists in history.", "error")
             return redirect(url_for("admin_page"))
     elif action == "match_apply_wl":
+        # Check and apply in one write transaction so concurrent requests cannot repeat it.
+        conn.execute("BEGIN IMMEDIATE")
         match_id = request.form.get("match_id", type=int)
         if not match_id:
             flash("Missing match.", "error")
@@ -1625,7 +1613,6 @@ def admin_actions():
         conn.commit()
         flash("W/L updated for this match.", "success")
     conn.commit()
-    conn.close()
     if action == "match_apply_wl":
         return redirect(url_for("matches"))
     return redirect(url_for("admin_page"))
@@ -1646,7 +1633,6 @@ def finance_actions():
             "UPDATE attendance SET paid=0 WHERE status='yes' AND COALESCE(paid, 0) != 0"
         ).rowcount
         conn.commit()
-        conn.close()
         if updated:
             flash(f"Payment marks cleared. Backup created: {backup_path.name}", "success")
         else:
@@ -1655,7 +1641,6 @@ def finance_actions():
 
     person_id = request.form.get("person_id", type=int)
     if not person_id or action not in {"mark_paid", "mark_unpaid"}:
-        conn.close()
         flash("Choose a player and payment action.", "error")
         return redirect(url_for("finance_page"))
 
@@ -1669,7 +1654,6 @@ def finance_actions():
         (person_id,),
     ).fetchone()
     if not row or row["archived"] == 1 or row["status"] != "yes":
-        conn.close()
         flash("Only current YES players can be updated here.", "error")
         return redirect(url_for("finance_page"))
 
@@ -1679,7 +1663,6 @@ def finance_actions():
         (desired_paid, person_id),
     )
     conn.commit()
-    conn.close()
 
     if desired_paid:
         flash(f"{row['name']} marked as paid.", "success")
@@ -1698,7 +1681,6 @@ def matches():
         ORDER BY match_date DESC
         """
     ).fetchall()
-    conn.close()
     return render_template("matches.html", matches=rows)
 
 
@@ -1708,7 +1690,6 @@ def event_history():
     query = request.args.get("q", "")
     conn = get_db()
     history = get_event_history(conn, query=query, page=page)
-    conn.close()
     return render_template("events.html", **history)
 
 
@@ -1719,7 +1700,6 @@ def match_detail(match_id: int):
         "SELECT id, match_date, winner, roster_json, teams_json, created_at, wl_applied FROM matches WHERE id=?",
         (match_id,),
     ).fetchone()
-    conn.close()
     if not row:
         flash("Match not found.", "error")
         return redirect(url_for("matches"))
@@ -1747,7 +1727,6 @@ def match_detail_panel(match_id: int):
         "SELECT id, match_date, winner, roster_json, teams_json, created_at, wl_applied FROM matches WHERE id=?",
         (match_id,),
     ).fetchone()
-    conn.close()
     if not row:
         return ("Match not found.", 404)
 
@@ -1840,7 +1819,6 @@ def admin_roster():
             ORDER BY name COLLATE NOCASE
             """
         ).fetchall()
-        conn.close()
         return render_template(
             "admin_roster.html",
             people=people,
@@ -1859,19 +1837,16 @@ def admin_roster():
         try:
             email = normalize_email(request.form.get("email"))
         except ValueError:
-            conn.close()
             flash("Email looks invalid.", "error")
             return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
         score = request.form.get("score", type=int)
         wl = request.form.get("wl", type=int)
         if not name:
-            conn.close()
             flash("Name is required.", "error")
             return redirect(url_for("admin_roster"))
         if score is None:
             score = 3
         if score < 1 or score > 5:
-            conn.close()
             flash("Rating must be between 1 and 5.", "error")
             return redirect(url_for("admin_roster"))
         exists = conn.execute(
@@ -1879,7 +1854,6 @@ def admin_roster():
             (name,),
         ).fetchone()
         if exists:
-            conn.close()
             flash("Name already exists (possibly archived). Restore it below instead.", "error")
             return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
         if email:
@@ -1888,7 +1862,6 @@ def admin_roster():
                 (email,),
             ).fetchone()
             if existing_email:
-                conn.close()
                 flash("Email already belongs to another player.", "error")
                 return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
         try:
@@ -1910,19 +1883,16 @@ def admin_roster():
         try:
             email = normalize_email(request.form.get("email"))
         except ValueError:
-            conn.close()
             flash("Email looks invalid.", "error")
             return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
         score = request.form.get("score", type=int)
         wl = request.form.get("wl", type=int)
         if not person_id or not name:
-            conn.close()
             flash("Name is required.", "error")
             return redirect(url_for("admin_roster"))
         if score is None:
             score = 3
         if score < 1 or score > 5:
-            conn.close()
             flash("Rating must be between 1 and 5.", "error")
             return redirect(url_for("admin_roster"))
         if email:
@@ -1931,7 +1901,6 @@ def admin_roster():
                 (email, person_id),
             ).fetchone()
             if existing_email:
-                conn.close()
                 flash("Email already belongs to another player.", "error")
                 return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
         try:
@@ -1961,7 +1930,6 @@ def admin_roster():
                     """,
                     (person_id,),
                 ).fetchone()
-                conn.close()
                 return jsonify(
                     {
                         "ok": True,
@@ -1998,7 +1966,6 @@ def admin_roster():
             conn.commit()
             flash("Player deleted permanently.", "success")
 
-    conn.close()
     return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
 
 

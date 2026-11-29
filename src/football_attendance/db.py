@@ -1,4 +1,5 @@
 import csv
+from contextlib import closing
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -100,115 +101,114 @@ def _maybe_seed_players(conn: sqlite3.Connection) -> None:
 
 
 def init_db(db_path: str) -> None:
-    conn = get_db(db_path)
-    cur = conn.cursor()
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS people (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE,
-            email TEXT,
-            score INTEGER NOT NULL DEFAULT 3,
-            solo REAL NOT NULL DEFAULT 0,
-            wl REAL NOT NULL DEFAULT 0,
-            archived INTEGER NOT NULL DEFAULT 0
+    with closing(get_db(db_path)) as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS people (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                email TEXT,
+                score INTEGER NOT NULL DEFAULT 3,
+                solo REAL NOT NULL DEFAULT 0,
+                wl REAL NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0
+            )
+            """
         )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS attendance (
-            person_id INTEGER PRIMARY KEY,
-            status TEXT,
-            gk INTEGER NOT NULL DEFAULT 0,
-            paid INTEGER NOT NULL DEFAULT 0,
-            gk_team TEXT,
-            FOREIGN KEY (person_id) REFERENCES people(id)
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS attendance (
+                person_id INTEGER PRIMARY KEY,
+                status TEXT,
+                gk INTEGER NOT NULL DEFAULT 0,
+                paid INTEGER NOT NULL DEFAULT 0,
+                gk_team TEXT,
+                FOREIGN KEY (person_id) REFERENCES people(id)
+            )
+            """
         )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+            """
         )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS matches (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            match_date TEXT NOT NULL UNIQUE,
-            winner TEXT NOT NULL,
-            roster_json TEXT NOT NULL,
-            teams_json TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            wl_applied INTEGER NOT NULL DEFAULT 0
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS matches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                match_date TEXT NOT NULL UNIQUE,
+                winner TEXT NOT NULL,
+                roster_json TEXT NOT NULL,
+                teams_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                wl_applied INTEGER NOT NULL DEFAULT 0
+            )
+            """
         )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created_at TEXT NOT NULL,
-            actor TEXT NOT NULL,
-            activity TEXT NOT NULL
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                activity TEXT NOT NULL
+            )
+            """
         )
-        """
-    )
-    cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('locked', '0')")
-    conn.commit()
+        cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('locked', '0')")
+        conn.commit()
 
-    # If the app was intentionally stopped while sign-up was locked (common on Fridays),
-    # automatically re-open sign-up on next startup so Wednesday starts "open" by default.
-    if env_bool("AUTO_UNLOCK_ON_STARTUP", True):
+        # If the app was intentionally stopped while sign-up was locked (common on Fridays),
+        # automatically re-open sign-up on next startup so Wednesday starts "open" by default.
+        if env_bool("AUTO_UNLOCK_ON_STARTUP", True):
+            try:
+                locked = get_setting(conn, "locked")
+            except sqlite3.Error:
+                locked = None
+            if (locked or "0").strip() != "0":
+                set_setting(conn, "locked", "0")
+                conn.commit()
+
+        existing_cols = _table_columns(conn, "people")
+        migrations = {
+            "email": "ALTER TABLE people ADD COLUMN email TEXT",
+            "solo": "ALTER TABLE people ADD COLUMN solo REAL NOT NULL DEFAULT 0",
+            "wl": "ALTER TABLE people ADD COLUMN wl REAL NOT NULL DEFAULT 0",
+            "archived": "ALTER TABLE people ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+        }
+        for col, sql in migrations.items():
+            if col not in existing_cols:
+                conn.execute(sql)
+
+        existing_attendance_cols = _table_columns(conn, "attendance")
+        if "paid" not in existing_attendance_cols:
+            conn.execute("ALTER TABLE attendance ADD COLUMN paid INTEGER NOT NULL DEFAULT 0")
+
+        # Optional unique index: one email address maps to at most one person (excluding NULL/empty).
+        # If the host SQLite is too old for partial indexes, ignore the error and rely on app-level checks.
         try:
-            locked = get_setting(conn, "locked")
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS people_email_unique
+                ON people(email COLLATE NOCASE)
+                WHERE email IS NOT NULL AND email <> ''
+                """
+            )
         except sqlite3.Error:
-            locked = None
-        if (locked or "0").strip() != "0":
-            set_setting(conn, "locked", "0")
-            conn.commit()
+            pass
 
-    existing_cols = _table_columns(conn, "people")
-    migrations = {
-        "email": "ALTER TABLE people ADD COLUMN email TEXT",
-        "solo": "ALTER TABLE people ADD COLUMN solo REAL NOT NULL DEFAULT 0",
-        "wl": "ALTER TABLE people ADD COLUMN wl REAL NOT NULL DEFAULT 0",
-        "archived": "ALTER TABLE people ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
-    }
-    for col, sql in migrations.items():
-        if col not in existing_cols:
-            conn.execute(sql)
+        existing_match_cols = _table_columns(conn, "matches")
+        if "wl_applied" not in existing_match_cols:
+            conn.execute("ALTER TABLE matches ADD COLUMN wl_applied INTEGER NOT NULL DEFAULT 0")
 
-    existing_attendance_cols = _table_columns(conn, "attendance")
-    if "paid" not in existing_attendance_cols:
-        conn.execute("ALTER TABLE attendance ADD COLUMN paid INTEGER NOT NULL DEFAULT 0")
+        conn.commit()
 
-    # Optional unique index: one email address maps to at most one person (excluding NULL/empty).
-    # If the host SQLite is too old for partial indexes, ignore the error and rely on app-level checks.
-    try:
-        conn.execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS people_email_unique
-            ON people(email COLLATE NOCASE)
-            WHERE email IS NOT NULL AND email <> ''
-            """
-        )
-    except sqlite3.Error:
-        pass
+        _maybe_migrate_legacy_ratings(conn)
+        _maybe_seed_players(conn)
 
-    existing_match_cols = _table_columns(conn, "matches")
-    if "wl_applied" not in existing_match_cols:
-        conn.execute("ALTER TABLE matches ADD COLUMN wl_applied INTEGER NOT NULL DEFAULT 0")
-
-    conn.commit()
-
-    _maybe_migrate_legacy_ratings(conn)
-    _maybe_seed_players(conn)
-
-    set_setting(conn, "last_startup_utc", datetime.now(tz=timezone.utc).isoformat())
-    conn.commit()
-    conn.close()
+        set_setting(conn, "last_startup_utc", datetime.now(tz=timezone.utc).isoformat())
+        conn.commit()

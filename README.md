@@ -66,6 +66,12 @@ The app uses CSRF tokens for state-changing requests and PIN-based admin session
 Team balancing uses player scores plus win/loss adjustments and attempts to divide
 goalkeepers across the two teams. All data stays in the local SQLite database.
 
+Roster admission and the displayed free places use the same saved capacity setting.
+Attendance changes and W/L application use SQLite write transactions to protect
+capacity and prevent duplicate point updates during simultaneous requests.
+Flask closes its shared database connection at the end of each request, including
+validation failures and exceptions; uncommitted changes are rolled back.
+
 ## Verify
 
 ```powershell
@@ -75,7 +81,9 @@ goalkeepers across the two teams. All data stays in the local SQLite database.
 On macOS / Linux use `.venv/bin/python` for the same command.
 The tests use temporary databases and cover fictional data, protected previews,
 team generation, CSRF, dates, reset boundaries, and blocked network access during
-the email workflow.
+the email workflow. Regression tests also cover changed roster capacity, waiting
+list promotion, roster locking, goalkeeper limits, repeated and simultaneous W/L
+updates, concurrent signups, connection cleanup, and rollback after failures.
 
 ## Scope of this edition
 
