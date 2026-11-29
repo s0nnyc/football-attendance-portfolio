@@ -3,6 +3,8 @@
 A Flask and SQLite app for organizing weekly football: attendance, goalkeeper selection,
 balanced teams, match results, payment tracking, and event history.
 
+Licensed under the [MIT License](LICENSE). Third-party dependencies retain their own licenses.
+
 This repository is a standalone portfolio edition of the redesigned application.
 It starts with 20 fictional players and only previews team emails. It contains a new
 Git history, independent of the operational repository.
