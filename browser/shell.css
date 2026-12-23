@@ -52,8 +52,10 @@ body {
 .loading li { margin-bottom: 10px; }
 .loading p { margin: 0; }
 
+.copy { min-height: 44px; margin-top: 16px; padding: 0 20px; border: 0; border-radius: 22px; background: #ffd23f; color: #14163a; font: inherit; font-weight: 700; cursor: pointer; }
+
 .roller { height: 6px; margin: 28px 0 14px; overflow: hidden; border-radius: 3px; background: rgba(255, 255, 255, 0.2); }
 .roller div { width: 30%; height: 100%; border-radius: 3px; background: #ffd23f; animation: roll 1.4s ease-in-out infinite alternate; }
-.is-stopped .roller { display: none; }
+.is-stopped .roller { height: 0; margin: 8px 0; }
 @keyframes roll { to { transform: translateX(234%); } }
 @media (prefers-reduced-motion: reduce) { .roller div { animation-duration: 6s; } }
