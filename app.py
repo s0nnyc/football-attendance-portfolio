@@ -1,17 +1,20 @@
 import os
 import html
 import json
+import math
 import random
 import re
 import sqlite3
 import secrets
 import sys
-from datetime import datetime, timedelta, timezone
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
-from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session, g, has_app_context
+from flask import Flask, flash, g, has_app_context, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 try:
+    from football_attendance.backup import maybe_backup
     from football_attendance.config import (
         env_bool,
         get_app_timezone,
@@ -28,7 +31,9 @@ try:
     )
     from football_attendance.dates import upcoming_friday, upcoming_friday_label
     from football_attendance.demo import seed_demo
+    from football_attendance.pins import check_pin as _check_pin
     from football_attendance.reset import maybe_reset_attendance
+    from football_attendance.season import list_seasons, season_table
 except ModuleNotFoundError as exc:
     # When running `python app.py` from the repo root without `pip install -e .`,
     # the package isn't on sys.path. In some setups an empty/leftover
@@ -40,6 +45,7 @@ except ModuleNotFoundError as exc:
     src_dir = Path(__file__).resolve().parent / "src"
     if src_dir.exists():
         sys.path.insert(0, str(src_dir))
+    from football_attendance.backup import maybe_backup
     from football_attendance.config import (
         env_bool,
         get_app_timezone,
@@ -56,30 +62,23 @@ except ModuleNotFoundError as exc:
     )
     from football_attendance.dates import upcoming_friday, upcoming_friday_label
     from football_attendance.demo import seed_demo
+    from football_attendance.pins import check_pin as _check_pin
     from football_attendance.reset import maybe_reset_attendance
+    from football_attendance.season import list_seasons, season_table
 
 load_env()
 
 
-def _env_float(name: str, default: float) -> float:
-    raw = (os.environ.get(name) or "").strip()
-    if not raw:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default
-
-
 DB_PATH = resolve_db_path()
 MAX_ROSTER_YES = int(os.environ.get("MAX_ROSTER_YES", "16"))
-MATCH_FEE_EUR = max(0.0, _env_float("MATCH_FEE_EUR", 5.0))
 BRANDING = get_branding()
-BOARD_URL = "http://127.0.0.1:5000/"
 ADMIN_IDLE_SECONDS = 5 * 60
 PLAYER_ADD_IDLE_SECONDS = int(os.environ.get("PLAYER_ADD_IDLE_SECONDS", "300"))
 PLAYER_ADD_MAX_ATTEMPTS = max(1, int(os.environ.get("PLAYER_ADD_MAX_ATTEMPTS", "5")))
 PLAYER_ADD_LOCK_SECONDS = max(1, int(os.environ.get("PLAYER_ADD_LOCK_SECONDS", "900")))
+BOARD_URL = "https://football.example.com/"  # what the example emails link to
+SHOW_DEMO_BANNER = env_bool("SHOW_DEMO_BANNER", True)
+BACKUP_KEEP = int(os.environ.get("BACKUP_KEEP", "30"))
 CSRF_SESSION_KEY = "_csrf_token"
 EVENT_PAGE_SIZE = max(10, int(os.environ.get("EVENT_PAGE_SIZE", "50")))
 
@@ -87,17 +86,16 @@ app = Flask(__name__)
 SECRET_KEY = (os.environ.get("SECRET_KEY") or "").strip() or "dev-secret"
 app.secret_key = SECRET_KEY
 ADMIN_PIN = (os.environ.get("ADMIN_PIN") or "").strip() or "changeme"
-FINANCE_PIN = ((os.environ.get("FINANCE_PIN") or "").strip() or ADMIN_PIN).strip()
 PLAYER_ADD_PIN = ((os.environ.get("PLAYER_ADD_PIN") or "").strip() or ADMIN_PIN).strip()
+
 if env_bool("TRUST_PROXY_HEADERS", False):
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1, x_prefix=1)
 
-if env_bool("COOKIE_SECURE", False):
-    app.config.update(
-        SESSION_COOKIE_SECURE=True,
-        SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SAMESITE=os.environ.get("SESSION_COOKIE_SAMESITE", "Lax"),
-    )
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE=os.environ.get("SESSION_COOKIE_SAMESITE") or "Lax",
+    SESSION_COOKIE_SECURE=env_bool("COOKIE_SECURE", False),
+)
 
 if env_bool("REQUIRE_SECRETS", False):
     if SECRET_KEY == "dev-secret":
@@ -133,6 +131,7 @@ def _inject_branding():
         "hero_eyebrow": config["hero_eyebrow"],
         "hero_title": config["hero_title"],
         "hero_subtitle": config["hero_subtitle"],
+        "show_demo_banner": SHOW_DEMO_BANNER,
         "csrf_token": csrf_token,
         "csrf_field": csrf_field,
     }
@@ -144,18 +143,20 @@ def _inject_layout_counts():
     hide_counts_endpoints = {
         "static",
         "matches",
+        "players",
         "match_detail",
         "match_detail_panel",
         "event_history",
-        "finance_page",
         "admin_page",
         "admin_roster",
         "admin_settings",
+        "email_preview",
     }
     if request.endpoint in hide_counts_endpoints:
         return {"back_href": back_href}
     conn = get_db()
     counts = get_counts(conn)
+    conn.close()
     return {
         "global_counts": counts,
         "back_href": back_href,
@@ -182,33 +183,30 @@ def _csrf_protect():
 def _weekly_attendance_reset_hook():
     if request.endpoint == "static":
         return
+    # Before the reset, so the copy still has last week's answers.
+    maybe_backup(DB_PATH, keep=BACKUP_KEEP)
     maybe_reset_attendance(DB_PATH)
 
 
-
-
-
-@app.route("/health", methods=["GET"])
+@app.route("/health")
 def health():
-    response = jsonify({"ok": True, "time_utc": datetime.now(timezone.utc).isoformat()})
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    resp = jsonify({"ok": True, "time_utc": datetime.now(timezone.utc).isoformat()})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 def get_db():
-    """Reuse one connection per application context; callers outside Flask own theirs."""
-    if not has_app_context():
-        return _get_db(DB_PATH)
-    if "db" not in g:
-        g.db = _get_db(DB_PATH)
-    return g.db
+    """A connection that also closes at the end of the request if something fails before that."""
+    conn = _get_db(DB_PATH)
+    if has_app_context():
+        g.setdefault("connections", []).append(conn)
+    return conn
 
 
 @app.teardown_appcontext
-def close_db(error=None):
-    conn = g.pop("db", None)
-    if conn is not None:
-        # SQLite close rolls back uncommitted work, including early error returns.
+def _close_connections(error=None):
+    # Closing rolls back anything that was not committed, so a failed request changes nothing.
+    for conn in g.pop("connections", []):
         conn.close()
 
 
@@ -232,7 +230,6 @@ def _runtime_config_defaults() -> dict:
         "hero_title": BRANDING.hero_title,
         "hero_subtitle": BRANDING.hero_subtitle,
         "max_roster_yes": str(MAX_ROSTER_YES),
-        "match_fee_eur": f"{MATCH_FEE_EUR:.2f}",
     }
 
 
@@ -247,12 +244,11 @@ def get_runtime_config(conn=None) -> dict:
             value = get_setting(conn, _setting_key(key), default)
             config[key] = default if value is None else value
         config["max_roster_yes"] = str(max(1, min(99, int(float(config["max_roster_yes"])))))
-        config["match_fee_eur"] = f"{max(0.0, float(config['match_fee_eur'])):.2f}"
         return config
     except (TypeError, ValueError, sqlite3.Error):
         return defaults
     finally:
-        if own_conn and not has_app_context():
+        if own_conn:
             conn.close()
 
 
@@ -261,13 +257,6 @@ def get_runtime_max_roster_yes(conn) -> int:
         return max(1, min(99, int(float(get_runtime_config(conn)["max_roster_yes"]))))
     except (TypeError, ValueError):
         return MAX_ROSTER_YES
-
-
-def get_runtime_match_fee_eur(conn) -> float:
-    try:
-        return max(0.0, float(get_runtime_config(conn)["match_fee_eur"]))
-    except (TypeError, ValueError):
-        return MATCH_FEE_EUR
 
 
 def get_db_backup_dir() -> Path:
@@ -340,10 +329,110 @@ def restore_db_backup(filename: str) -> Path:
             dest.close()
     finally:
         source.close()
+
+    # An older copy may lack newer columns, so upgrade it. Keep the list locked if it was.
+    with closing(get_db()) as conn:
+        locked = get_locked(conn)
+    _init_db(DB_PATH)
+    with closing(get_db()) as conn:
+        set_locked(conn, locked)
+        conn.commit()
     return pre_restore
 
 
 EVENT_LIMIT = 50
+
+
+def load_teams(conn) -> dict | None:
+    try:
+        teams = json.loads(get_setting(conn, "teams_json", "") or "null")
+    except json.JSONDecodeError:
+        return None
+    return teams if isinstance(teams, dict) else None
+
+
+def teams_are_outdated(conn, teams: dict | None) -> bool:
+    """
+    True when the teams were generated before the latest weekly reset, so they are last week's.
+
+    They are kept rather than deleted so the admin can still record that match.
+    """
+    if not teams:
+        return False
+    try:
+        generated_at = datetime.fromisoformat(teams.get("generated_at") or "")
+        last_reset = datetime.fromisoformat(get_setting(conn, "attendance_last_reset") or "")
+        return generated_at < last_reset
+    except (TypeError, ValueError):
+        return False
+
+
+def save_teams(conn, teams: dict) -> None:
+    dark, white = (
+        round(sum(float(p.get("score") or 0) for p in teams[side]), 1)
+        for side in ("team_dark", "team_white")
+    )
+    teams["totals"] = {"dark": dark, "white": white, "diff": round(abs(dark - white), 1)}
+    # A new stamp marks these as different teams, so they can be emailed again.
+    teams["generated_at"] = datetime.now(timezone.utc).isoformat()
+    set_setting(conn, "teams_json", json.dumps(teams))
+
+
+def teams_are_visible(conn, teams: dict | None) -> bool:
+    """
+    Players see teams once the organiser has sent them, until the next weekly reset.
+
+    Teams saved before this setting existed have no `published_at` and were already visible.
+    """
+    return bool(teams) and bool(teams.get("published_at", True)) and not teams_are_outdated(conn, teams)
+
+
+def recorded_match(conn, teams: dict | None):
+    """The saved match these teams played, or None if no result has been recorded yet."""
+    if not teams:
+        return None
+    for row in conn.execute(
+        "SELECT id, match_date, winner, teams_json FROM matches ORDER BY id DESC LIMIT 5"
+    ):
+        if json.loads(row["teams_json"]).get("generated_at") == teams.get("generated_at"):
+            return {k: row[k] for k in ("id", "match_date", "winner")}
+    return None
+
+
+def lineup_changes(conn, teams: dict) -> tuple[list[str], list[str]]:
+    """Names that joined and left the confirmed players since the teams were made."""
+    playing = {
+        r["id"]: r["name"]
+        for r in conn.execute(
+            """
+            SELECT p.id, p.name FROM people p JOIN attendance a ON a.person_id = p.id
+            WHERE p.archived = 0 AND a.status = 'yes'
+            """
+        )
+    }
+    in_teams = {p["id"]: p["name"] for p in teams["team_dark"] + teams["team_white"]}
+    joined = [name for pid, name in playing.items() if pid not in in_teams]
+    left = [name for pid, name in in_teams.items() if pid not in playing]
+    return sorted(joined), sorted(left)
+
+
+def match_friday(teams: dict) -> str:
+    """The Friday these teams were made for, as YYYY-MM-DD."""
+    try:
+        made = datetime.fromisoformat(teams.get("generated_at") or "")
+    except ValueError:
+        made = None
+    return upcoming_friday(made).isoformat()
+
+
+def get_week_step(conn, teams: dict | None) -> str:
+    """Where the organiser is this week: open, closed, teams, sent or done."""
+    if teams and not teams_are_outdated(conn, teams):
+        if recorded_match(conn, teams):
+            return "done"
+        if get_locked(conn):
+            return "sent" if teams.get("sent_stamp") == teams.get("generated_at") else "teams"
+    return "closed" if get_locked(conn) else "open"
 
 
 def _status_label(status: str | None, gk: bool) -> str:
@@ -372,7 +461,7 @@ def format_event_timestamp(ts: str) -> tuple[str, str]:
         return ts, ""
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    # Use the same configured timezone as the weekly reset.
+    # Use the same configured timezone as the weekly reset, not the server timezone.
     local_dt = dt.astimezone(get_app_timezone())
     date_label = local_dt.strftime("%a %d %b").replace(" 0", " ")
     time_label = local_dt.strftime("%I:%M %p").lstrip("0").lower()
@@ -447,13 +536,28 @@ def get_event_history(conn, query: str = "", page: int = 1, per_page: int = EVEN
     }
 
 
-def promote_waitlist(conn) -> int:
+def get_wait_positions(conn) -> dict[int, int]:
+    """Place in line (from 1) of everyone waiting, by player id."""
+    rows = conn.execute(
+        """
+        SELECT a.person_id
+        FROM attendance a
+        JOIN people p ON p.id = a.person_id
+        WHERE a.status = 'wait' AND p.archived = 0
+        ORDER BY a.waiting_since ASC, a.person_id ASC
+        """
+    ).fetchall()
+    return {r["person_id"]: i for i, r in enumerate(rows, start=1)}
+
+
+def promote_waitlist(conn) -> None:
+    """Gives open spots to the people waiting longest."""
     yes_count = conn.execute(
         "SELECT COUNT(*) AS c FROM attendance WHERE status='yes'"
     ).fetchone()["c"]
     open_spots = max(0, get_runtime_max_roster_yes(conn) - yes_count)
     if open_spots == 0:
-        return 0
+        return
 
     wait_rows = conn.execute(
         """
@@ -461,7 +565,7 @@ def promote_waitlist(conn) -> int:
         FROM attendance a
         JOIN people p ON p.id = a.person_id
         WHERE a.status = 'wait' AND p.archived = 0
-        ORDER BY a.person_id ASC
+        ORDER BY a.waiting_since ASC, a.person_id ASC
         LIMIT ?
         """,
         (open_spots,),
@@ -469,12 +573,10 @@ def promote_waitlist(conn) -> int:
 
     for row in wait_rows:
         conn.execute(
-            "UPDATE attendance SET status='yes', gk=0, paid=0, gk_team=NULL WHERE person_id=?",
+            "UPDATE attendance SET status='yes', gk=0, paid=0, gk_team=NULL, waiting_since=NULL WHERE person_id=?",
             (row["person_id"],),
         )
         log_event(conn, row["name"], "changed from W to Y")
-
-    return len(wait_rows)
 
 
 def _now_utc_ts() -> int:
@@ -486,26 +588,21 @@ def _clear_player_add_session():
     session.pop("player_add_last_seen", None)
 
 
-def _clear_player_add_unlock_limits():
-    session.pop("player_add_failed_attempts", None)
-    session.pop("player_add_lock_until", None)
-
-
-def _player_add_lock_remaining_seconds(now: int | None = None) -> int:
-    if now is None:
-        now = _now_utc_ts()
-    lock_until = session.get("player_add_lock_until")
-    try:
-        lock_until_int = int(lock_until) if lock_until is not None else None
-    except (TypeError, ValueError):
-        lock_until_int = None
-    if lock_until_int is None:
-        return 0
-    remaining = lock_until_int - now
-    if remaining <= 0:
-        _clear_player_add_unlock_limits()
-        return 0
-    return remaining
+def _verify_pin(scope: str, expected: str) -> bool:
+    """Checks the submitted PIN and flashes the reason when it is refused."""
+    with closing(get_db()) as conn:
+        ok, error = _check_pin(
+            conn,
+            scope,
+            request.remote_addr or "unknown",
+            request.form.get("pin", "").strip(),
+            expected,
+            max_attempts=PLAYER_ADD_MAX_ATTEMPTS,
+            lock_seconds=PLAYER_ADD_LOCK_SECONDS,
+        )
+    if not ok:
+        flash(error, "error")
+    return ok
 
 
 def is_player_add_unlocked(touch: bool = True, flash_on_expire: bool = False) -> bool:
@@ -558,48 +655,11 @@ def is_admin():
     return True
 
 
-def _clear_finance_session():
-    session.pop("is_finance", None)
-    session.pop("finance_last_seen", None)
-
-
-def is_finance():
-    if not session.get("is_finance"):
-        return False
-
-    last_seen = session.get("finance_last_seen")
-    now = _now_utc_ts()
-    try:
-        last_seen_int = int(last_seen) if last_seen is not None else None
-    except (TypeError, ValueError):
-        last_seen_int = None
-
-    if last_seen_int is None:
-        _clear_finance_session()
-        flash("Finance session expired. Please log in again.", "error")
-        return False
-
-    if (now - last_seen_int) > ADMIN_IDLE_SECONDS:
-        _clear_finance_session()
-        flash("Finance session expired. Please log in again.", "error")
-        return False
-
-    session["finance_last_seen"] = now
-    return True
-
-
 def require_admin_redirect():
     if is_admin():
         return None
     flash("Admin access required.", "error")
     return redirect(url_for("admin_page"))
-
-
-def require_finance_redirect():
-    if is_finance():
-        return None
-    flash("Finance access required.", "error")
-    return redirect(url_for("finance_page"))
 
 
 def get_counts(conn) -> dict:
@@ -633,81 +693,17 @@ def get_counts(conn) -> dict:
 
 def get_back_href():
     endpoint = request.endpoint or ""
-    if endpoint in {"admin_roster", "admin_settings"}:
+    if endpoint in {"admin_roster", "admin_settings", "email_preview"}:
         return url_for("admin_page")
     if endpoint in {"match_detail", "match_detail_panel"}:
         return url_for("matches")
-    if endpoint in {"admin_page", "finance_page", "matches", "event_history", "add_person"}:
+    if endpoint in {"admin_page", "matches", "players", "event_history", "add_person"}:
         return url_for("index")
     return None
 
 
 def _matchday_friday_label() -> str:
     return upcoming_friday_label()
-
-
-def _matchday_friday_date():
-    return upcoming_friday()
-
-
-def get_admin_workflow(conn, *, locked: bool, teams_json: str) -> list[dict]:
-    teams_ready = bool((teams_json or "").strip())
-
-    match_date = _matchday_friday_date().isoformat()
-    match_row = conn.execute(
-        "SELECT id, winner, wl_applied FROM matches WHERE match_date=?",
-        (match_date,),
-    ).fetchone()
-    match_recorded = bool(match_row)
-    wl_done = bool(match_row and (match_row["wl_applied"] == 1 or (match_row["winner"] or "").lower() == "draw"))
-    clear_ready = wl_done
-
-    return [
-        {
-            "label": "Lock roster",
-            "status": "done" if locked else "todo",
-            "detail": "Prevents late changes before teams are generated.",
-            "action": None if locked else "lock",
-            "button": "Locked" if locked else "Lock now",
-            "success": locked,
-        },
-        {
-            "label": "Generate teams",
-            "status": "done" if teams_ready else "todo",
-            "detail": "Creates balanced DARK and WHITE teams from YES players.",
-            "action": "teams_generate",
-            "button": "Generate",
-        },
-        {
-            "label": "Preview team email",
-            "status": "todo" if teams_ready and locked else "blocked",
-            "detail": "Review the email for the current teams. No messages are sent.",
-            "href": url_for("email_preview") if teams_ready and locked else None,
-            "button": "Preview email" if teams_ready and locked else None,
-        },
-        {
-            "label": "Record match",
-            "status": "done" if match_recorded else ("todo" if teams_ready else "blocked"),
-            "detail": f"Stores the teams and result for {match_date}.",
-            "action": None,
-            "button": None,
-        },
-        {
-            "label": "Apply W/L",
-            "status": "done" if wl_done else ("todo" if match_recorded else "blocked"),
-            "detail": "Applies +1 to winners and -1 to losers after match history is recorded.",
-            "href": url_for("matches") if match_recorded else None,
-            "button": "Open match history" if match_recorded else None,
-        },
-        {
-            "label": "Clear roster",
-            "status": "todo" if clear_ready else "blocked",
-            "detail": "Clears signup state for the next week after history/W-L is handled.",
-            "action": "clear",
-            "button": "Clear roster",
-            "danger": True,
-        },
-    ]
 
 
 def _build_teams_email(teams: dict) -> dict:
@@ -753,60 +749,87 @@ def _build_teams_email(teams: dict) -> dict:
             items.append(f'<li style="margin:2px 0;">{name}{gk}</li>')
         return (
             f'<div style="font-weight:900;margin:0 0 8px;font-size:14px;">{html.escape(label)}</div>'
-            f'<ul style="margin:0 0 12px 18px;padding:0;color:#1b1f1e;line-height:1.4;">'
+            f'<ul style="margin:0 0 12px 18px;padding:0;color:#14163a;line-height:1.4;">'
             + "".join(items)
             + "</ul>"
         )
 
-    app_url = html.escape(BOARD_URL, quote=True)
+    app_url = html.escape(BOARD_URL)
     html_body = (
         "<!doctype html><html><head><meta charset=\"utf-8\" />"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />"
         "<title>Teams are ready</title></head>"
-        "<body style=\"margin:0;background:#f4f6f2;color:#1b1f1e;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:22px;\">"
-        "<div style=\"max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #dce5dd;border-radius:16px;box-shadow:0 12px 30px rgba(20,40,30,.10);padding:18px;\">"
-        "<div style=\"letter-spacing:.18em;text-transform:uppercase;font-size:12px;color:#5c6b66;\">Friday matchday</div>"
+        "<body style=\"margin:0;background:#f6f7fc;color:#14163a;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:22px;\">"
+        "<div style=\"max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #d9dcec;border-radius:16px;box-shadow:0 12px 30px rgba(20,22,58,.10);padding:18px;\">"
+        "<div style=\"letter-spacing:.18em;text-transform:uppercase;font-size:12px;color:#565a7c;\">Friday matchday</div>"
         f"<h1 style=\"margin:8px 0 10px;font-size:22px;\">Teams are ready ({html.escape(date_label)})</h1>"
-        "<p style=\"margin:0 0 14px;color:#5c6b66;line-height:1.45;\">Roster is locked. Here are the teams:</p>"
-        "<div style=\"display:block;margin:0 0 14px;padding:12px 14px;border-radius:12px;border:1px solid #dce5dd;background:#eef3ee;\">"
+        "<p style=\"margin:0 0 14px;color:#565a7c;line-height:1.45;\">Roster is locked. Here are the teams:</p>"
+        "<div style=\"display:block;margin:0 0 14px;padding:12px 14px;border-radius:12px;border:1px solid #d9dcec;background:#eef0f8;\">"
         + _html_team("DARK", dark)
         + _html_team("WHITE", white)
         + "</div>"
         "<p style=\"margin:0 0 16px;text-align:center;\">"
-        f"<a href=\"{app_url}\" style=\"display:inline-block;padding:12px 16px;border-radius:999px;background:#1f9d55;color:#ffffff;text-decoration:none;font-weight:800;\">Open the board</a>"
+        f"<a href=\"{app_url}\" style=\"display:inline-block;padding:12px 16px;border-radius:999px;background:#14163a;color:#ffffff;text-decoration:none;font-weight:800;\">Open the board</a>"
         "</p>"
-        "<div style=\"color:#5c6b66;font-size:13px;line-height:1.4;text-align:center;\">If you can no longer attend, please reply back to this message (the board is locked).</div>"
+        "<div style=\"color:#565a7c;font-size:13px;line-height:1.4;text-align:center;\">If you can no longer attend, please reply back to this message (the board is locked).</div>"
         "</div></body></html>"
     )
 
     return {"subject": subject, "text": text, "html": html_body}
 
 
+def _build_promoted_email(name: str) -> dict:
+    date_label = _matchday_friday_label()
+    text = "\n".join(
+        [
+            f"Hi {name},",
+            "",
+            f"A spot opened up and you're now playing on {date_label}.",
+            "",
+            f"If you can't make it, please change your answer to No: {BOARD_URL}",
+        ]
+    )
+    html_body = (
+        '<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;'
+        'font-size:16px;line-height:1.5;color:#14163a;">'
+        f"<p>Hi {html.escape(name)},</p>"
+        f"<p>A spot opened up and <strong>you're now playing on {html.escape(date_label)}</strong>.</p>"
+        "<p>If you can't make it, please "
+        f'<a href="{html.escape(BOARD_URL)}">change your answer to No</a>.</p></div>'
+    )
+    return {"subject": f"You're in: a spot opened for {date_label}", "text": text, "html": html_body}
+
+
 @app.route("/admin/email-preview")
 def email_preview():
-    if not is_admin():
-        return redirect(url_for("admin_page"))
-    conn = get_db()
-    teams_json = get_setting(conn, "teams_json", "") or ""
-    if not get_locked(conn) or not teams_json:
-        flash("Lock the roster and generate teams first.", "error")
-        return redirect(url_for("admin_page"))
-    try:
-        teams = json.loads(teams_json)
-    except json.JSONDecodeError:
-        teams = None
-    if not isinstance(teams, dict):
-        flash("Teams data is invalid. Re-generate teams.", "error")
-        return redirect(url_for("admin_page"))
-    recipients = conn.execute(
-        "SELECT p.name, p.email FROM people p JOIN attendance a ON a.person_id=p.id "
-        "WHERE p.archived=0 AND a.status='yes' ORDER BY p.name COLLATE NOCASE"
-    ).fetchall()
-    response = app.make_response(render_template(
-        "email_preview.html", mail=_build_teams_email(teams), recipients=recipients, locked=True
-    ))
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    """The emails the real app would send. This edition has no code that can send one."""
+    gate = require_admin_redirect()
+    if gate:
+        return gate
+    with closing(get_db()) as conn:
+        teams = load_teams(conn)
+        if not teams or teams_are_outdated(conn, teams):
+            flash("Make teams first.", "error")
+            return redirect(url_for("admin_page"))
+        recipients = conn.execute(
+            """
+            SELECT p.name, COALESCE(p.email, '') AS email
+            FROM people p
+            JOIN attendance a ON a.person_id = p.id
+            WHERE p.archived = 0 AND a.status = 'yes'
+            ORDER BY p.name COLLATE NOCASE
+            """
+        ).fetchall()
+    resp = app.make_response(
+        render_template(
+            "email_preview.html",
+            recipients=recipients,
+            teams_mail=_build_teams_email(teams),
+            spot_mail=_build_promoted_email(recipients[0]["name"] if recipients else "Player"),
+        )
+    )
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 def parse_friday_date(date_str: str | None):
@@ -913,21 +936,10 @@ def set_locked(conn, locked: bool):
     )
 
 
-def get_finance_rows(conn):
-    return conn.execute(
-        """
-        SELECT p.id, p.name, a.gk, COALESCE(a.paid, 0) AS paid
-        FROM people p
-        JOIN attendance a ON a.person_id = p.id
-        WHERE p.archived = 0 AND a.status = 'yes'
-        ORDER BY COALESCE(a.paid, 0) ASC, p.name COLLATE NOCASE
-        """
-    ).fetchall()
-
-
-def get_public_attendance_state(conn) -> dict:
-    counts = get_counts(conn)
-    people_rows = conn.execute(
+def get_board_state(conn) -> dict:
+    """What the player page shows. Ratings stay out of it, because every visitor can read it."""
+    wait_positions = get_wait_positions(conn)
+    rows = conn.execute(
         """
         SELECT p.id, p.name, a.status, COALESCE(a.gk, 0) AS gk
         FROM people p
@@ -936,62 +948,47 @@ def get_public_attendance_state(conn) -> dict:
         ORDER BY p.name COLLATE NOCASE
         """
     ).fetchall()
+    teams = load_teams(conn)
+    if teams_are_visible(conn, teams):
+        teams = {
+            side: [{"id": p["id"], "name": p["name"], "gk": bool(p["gk"])} for p in teams[f"team_{side}"]]
+            for side in ("dark", "white")
+        }
+    else:
+        teams = None
     return {
-        "counts": counts,
+        "max_players": get_runtime_max_roster_yes(conn),
         "locked": bool(get_locked(conn)),
+        "counts": get_counts(conn),
         "people": [
             {
-                "id": int(row["id"]),
-                "name": row["name"],
-                "status": row["status"],
-                "gk": bool(row["gk"]),
+                "id": int(r["id"]),
+                "name": r["name"],
+                "status": r["status"],
+                "gk": bool(r["gk"]),
+                "wait_position": wait_positions.get(r["id"]),
             }
-            for row in people_rows
+            for r in rows
         ],
+        "teams": teams,
+        "events": get_recent_events(conn),
     }
 
 
 @app.route("/api/attendance-state")
 def api_attendance_state():
-    conn = get_db()
-    payload = get_public_attendance_state(conn)
-    resp = jsonify(payload)
+    with closing(get_db()) as conn:
+        resp = jsonify(get_board_state(conn))
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
 
 @app.route("/")
 def index():
-    conn = get_db()
-    locked = get_locked(conn)
-    rows = conn.execute(
-        """
-        SELECT p.id, p.name, p.score, a.status, a.gk, a.gk_team
-        FROM people p
-        LEFT JOIN attendance a ON a.person_id = p.id
-        WHERE p.archived = 0
-        ORDER BY p.name COLLATE NOCASE
-        """
-    ).fetchall()
-
-    teams_json = get_setting(conn, "teams_json", "")
-    counts = get_counts(conn)
-
-    teams = None
-    if teams_json:
-        try:
-            teams = json.loads(teams_json)
-        except json.JSONDecodeError:
-            teams = None
-
-    return render_template(
-        "index.html",
-        people=rows,
-        teams=teams,
-        counts=counts,
-        locked=locked,
-        matchday_label=_matchday_friday_label(),
-    )
+    with closing(get_db()) as conn:
+        state = get_board_state(conn)
+    friday = upcoming_friday()
+    return render_template("index.html", state=state, matchday=f"{friday:%A} {friday.day} {friday:%B}")
 
 
 @app.route("/update", methods=["POST"])
@@ -1008,26 +1005,26 @@ def update():
     gk_team = None
 
     conn = get_db()
-    # Reserve the write transaction before checking capacity or the roster lock.
+    # Take the write lock before counting, so two people answering at the same moment
+    # can't both get the last spot.
     conn.execute("BEGIN IMMEDIATE")
-
-    def _collect_state():
-        return get_public_attendance_state(conn)
 
     def _finish(ok: bool, message: str, category: str = "success", code: int = 200, include_state: bool = False):
         if is_ajax:
             payload = {"ok": ok, "message": message, "category": category}
             if include_state:
-                payload.update(_collect_state())
+                payload.update(get_board_state(conn))
             return jsonify(payload), code
         flash(message, category)
         return redirect(url_for("index"))
 
     locked = get_locked(conn)
     if locked:
+        conn.close()
         return _finish(False, "List is locked. Ask admin to unlock.", "error", 409)
 
     if not person_id or status not in {"yes", "no", "clear"}:
+        conn.close()
         return _finish(False, "Please choose your name and respond with Yes/No/GK/Clear.", "error", 400)
 
     row = conn.execute(
@@ -1035,10 +1032,10 @@ def update():
         (person_id,),
     ).fetchone()
     if not row or row["archived"] == 1:
+        conn.close()
         return _finish(False, "That player is not available. Ask admin to restore them.", "error", 404)
 
     person_name = row["name"]
-    success_message = ""
     prev_row = conn.execute(
         "SELECT status, gk, COALESCE(paid, 0) AS paid FROM attendance WHERE person_id=?",
         (person_id,),
@@ -1056,7 +1053,6 @@ def update():
             status = "wait"
             wants_gk = False
             gk_team = None
-            success_message = "Roster is full. Added you to the waiting list."
 
     if status == "clear":
         conn.execute(
@@ -1064,7 +1060,7 @@ def update():
             (person_id,),
         )
         conn.execute(
-            "UPDATE attendance SET status=NULL, gk=0, paid=0, gk_team=NULL WHERE person_id=?",
+            "UPDATE attendance SET status=NULL, gk=0, paid=0, gk_team=NULL, waiting_since=NULL WHERE person_id=?",
             (person_id,),
         )
         if prev_status is not None or prev_gk:
@@ -1074,9 +1070,11 @@ def update():
         promote_waitlist(conn)
         conn.commit()
         response = _finish(True, "Cleared.", "success", include_state=True)
+        conn.close()
         return response
 
     if wants_gk and status != "yes":
+        conn.close()
         return _finish(False, "GK can only be set when response is YES.", "error", 400)
 
     if wants_gk:
@@ -1089,6 +1087,7 @@ def update():
             (person_id,),
         ).fetchone()["c"]
         if gk_count >= 2:
+            conn.close()
             return _finish(False, "Only two goalkeepers allowed.", "error", 409)
 
     conn.execute(
@@ -1096,9 +1095,25 @@ def update():
         (person_id,),
     )
     next_paid = 1 if (status == "yes" and prev_status == "yes" and prev_paid) else 0
+    # Keep the original time when someone already waiting presses Y again.
     conn.execute(
-        "UPDATE attendance SET status=?, gk=?, paid=?, gk_team=? WHERE person_id=?",
-        (status, 1 if wants_gk else 0, next_paid, gk_team, person_id),
+        """
+        UPDATE attendance
+        SET status=?, gk=?, paid=?, gk_team=?,
+            waiting_since = CASE WHEN ? = 'wait' THEN
+                CASE WHEN status = 'wait' THEN waiting_since ELSE ? END
+            END
+        WHERE person_id=?
+        """,
+        (
+            status,
+            1 if wants_gk else 0,
+            next_paid,
+            gk_team,
+            status,
+            datetime.now(timezone.utc).isoformat(),
+            person_id,
+        ),
     )
     new_status = status
     new_gk = True if wants_gk else False
@@ -1108,14 +1123,15 @@ def update():
         log_event(conn, person_name, f"changed from {prev_label} to {new_label}")
     promote_waitlist(conn)
     conn.commit()
-    if not success_message:
-        if status == "yes":
-            success_message = f"{person_name} has been added to the current roster."
-        elif status == "no":
-            success_message = f"{person_name} marked as not attending."
-        else:
-            success_message = "Saved."
+    if status == "yes":
+        success_message = f"{person_name} has been added to the current roster."
+    elif status == "wait":
+        position = get_wait_positions(conn)[person_id]
+        success_message = f"The squad is full. {person_name} is number {position} on the waiting list."
+    else:
+        success_message = f"{person_name} marked as not attending."
     response = _finish(True, success_message, "success", include_state=True)
+    conn.close()
     return response
 
 
@@ -1134,29 +1150,8 @@ def add_person():
     action = (request.form.get("action") or "add").strip().lower()
 
     if action == "unlock":
-        lock_remaining = _player_add_lock_remaining_seconds()
-        if lock_remaining > 0:
-            flash(f"Too many failed attempts. Try again in {lock_remaining} seconds.", "error")
+        if not _verify_pin("player_add", PLAYER_ADD_PIN):
             return redirect(url_for("add_person"))
-
-        pin = request.form.get("pin", "").strip()
-        if not pin or pin != PLAYER_ADD_PIN:
-            raw_attempts = session.get("player_add_failed_attempts", 0)
-            try:
-                attempts = int(raw_attempts)
-            except (TypeError, ValueError):
-                attempts = 0
-            attempts += 1
-            if attempts >= PLAYER_ADD_MAX_ATTEMPTS:
-                session["player_add_failed_attempts"] = 0
-                session["player_add_lock_until"] = _now_utc_ts() + PLAYER_ADD_LOCK_SECONDS
-                flash(f"Too many failed attempts. Locked for {PLAYER_ADD_LOCK_SECONDS} seconds.", "error")
-                return redirect(url_for("add_person"))
-            attempts_left = PLAYER_ADD_MAX_ATTEMPTS - attempts
-            session["player_add_failed_attempts"] = attempts
-            flash(f"Invalid PIN. {attempts_left} attempt(s) left.", "error")
-            return redirect(url_for("add_person"))
-        _clear_player_add_unlock_limits()
         session["player_add_unlocked"] = True
         session["player_add_last_seen"] = _now_utc_ts()
         flash("Add-player unlocked.", "success")
@@ -1164,7 +1159,6 @@ def add_person():
 
     if action == "lock":
         _clear_player_add_session()
-        _clear_player_add_unlock_limits()
         flash("Add-player locked.", "success")
         return redirect(url_for("add_person"))
 
@@ -1204,6 +1198,7 @@ def add_person():
         (name,),
     ).fetchone()
     if exists:
+        conn.close()
         flash("Name already exists (possibly archived). Restore it from Admin → Manage roster.", "error")
         return redirect(url_for("add_person"))
     try:
@@ -1211,8 +1206,10 @@ def add_person():
         log_event(conn, name, "joined roster")
         conn.commit()
     except sqlite3.IntegrityError:
+        conn.close()
         flash("Name already exists.", "error")
         return redirect(url_for("add_person"))
+    conn.close()
     flash("Player added.", "success")
     return redirect(url_for("index"))
 
@@ -1222,6 +1219,7 @@ def admin_page():
     conn = get_db()
     locked = get_locked(conn)
     if not is_admin():
+        conn.close()
         if (request.args.get("expired") or "").strip() == "1":
             flash("Admin session expired. Please log in again.", "error")
         return render_template(
@@ -1231,10 +1229,9 @@ def admin_page():
             locked=locked,
         )
 
-    teams_json = get_setting(conn, "teams_json", "")
-    workflow = get_admin_workflow(conn, locked=locked, teams_json=teams_json)
+    teams = load_teams(conn)
+    teams_outdated = teams_are_outdated(conn, teams)
     backups = list_db_backups()
-    app_config = get_runtime_config(conn)
     rows = conn.execute(
         """
         SELECT
@@ -1249,100 +1246,40 @@ def admin_page():
         ORDER BY p.name COLLATE NOCASE
         """
     ).fetchall()
-
-    total = len(rows)
-    yes_count = sum(1 for r in rows if r["status"] == "yes")
-    wait_count = sum(1 for r in rows if r["status"] == "wait")
-    no_count = sum(1 for r in rows if r["status"] == "no")
-    pending_count = total - yes_count - wait_count - no_count
-
-    teams = None
-    if teams_json:
-        try:
-            teams = json.loads(teams_json)
-        except json.JSONDecodeError:
-            teams = None
+    counts = {"total": len(rows), **get_counts(conn)}
+    wait_positions = get_wait_positions(conn)
+    people = [{**dict(r), "wait_position": wait_positions.get(r["id"])} for r in rows]
+    step = get_week_step(conn, teams)
+    match = recorded_match(conn, teams)
+    joined, left = lineup_changes(conn, teams) if step in {"teams", "sent"} else ([], [])
+    conn.close()
 
     return render_template(
         "admin.html",
         is_admin=True,
         admin_idle_seconds=ADMIN_IDLE_SECONDS,
         locked=locked,
-        people=rows,
+        people=people,
         teams=teams,
-        counts={
-            "total": total,
-            "yes": yes_count,
-            "wait": wait_count,
-            "no": no_count,
-            "pending": pending_count,
-        },
-        workflow=workflow,
-        backups=backups,
-        app_config=app_config,
-    )
-
-
-@app.route("/finance", methods=["GET"])
-def finance_page():
-    conn = get_db()
-    locked = get_locked(conn)
-    if not is_finance():
-        if (request.args.get("expired") or "").strip() == "1":
-            flash("Finance session expired. Please log in again.", "error")
-        return render_template(
-            "finance.html",
-            is_finance=False,
-            finance_idle_seconds=ADMIN_IDLE_SECONDS,
-            locked=locked,
-        )
-
-    rows = get_finance_rows(conn)
-    match_fee_eur = get_runtime_match_fee_eur(conn)
-
-    paid_count = sum(1 for r in rows if r["paid"])
-    total = len(rows)
-    counts = {
-        "total": total,
-        "paid": paid_count,
-        "unpaid": max(0, total - paid_count),
-        "collected_amount": round(paid_count * match_fee_eur, 2),
-        "expected_amount": round(total * match_fee_eur, 2),
-    }
-    counts["outstanding_amount"] = max(0.0, round(counts["expected_amount"] - counts["collected_amount"], 2))
-    return render_template(
-        "finance.html",
-        is_finance=True,
-        finance_idle_seconds=ADMIN_IDLE_SECONDS,
-        locked=locked,
-        people=rows,
+        teams_outdated=teams_outdated,
         counts=counts,
-        match_fee_eur=match_fee_eur,
+        step=step,
+        match=match,
+        match_date=match_friday(teams) if teams else None,
+        lineup_joined=joined,
+        lineup_left=left,
+        backups=backups,
     )
 
 
 @app.route("/admin/login", methods=["POST"])
 def admin_login():
-    pin = request.form.get("pin", "").strip()
-    if pin != (ADMIN_PIN or "").strip():
-        flash("Invalid PIN.", "error")
+    if not _verify_pin("admin", ADMIN_PIN):
         return redirect(url_for("admin_page"))
     session["is_admin"] = True
     session["admin_last_seen"] = _now_utc_ts()
     flash("Admin unlocked.", "success")
     return redirect(url_for("admin_page"))
-
-
-@app.route("/finance/login", methods=["POST"])
-def finance_login():
-    pin = request.form.get("pin", "").strip()
-    if pin != (FINANCE_PIN or "").strip():
-        flash("Invalid PIN.", "error")
-        return redirect(url_for("finance_page"))
-    session["is_finance"] = True
-    session["finance_last_seen"] = _now_utc_ts()
-    flash("Finance unlocked.", "success")
-    return redirect(url_for("finance_page"))
 
 
 @app.route("/admin/logout", methods=["POST"])
@@ -1355,15 +1292,6 @@ def admin_logout():
     return redirect(url_for("index"))
 
 
-@app.route("/finance/logout", methods=["POST"])
-def finance_logout():
-    _clear_finance_session()
-    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
-        return ("", 204)
-    flash("Logged out.", "success")
-    return redirect(url_for("finance_page"))
-
-
 @app.route("/admin/settings", methods=["GET", "POST"])
 def admin_settings():
     gate = require_admin_redirect()
@@ -1373,39 +1301,39 @@ def admin_settings():
     conn = get_db()
     if request.method == "GET":
         config = get_runtime_config(conn)
+        conn.close()
         return render_template(
             "admin_settings.html",
             config=config,
-            defaults=_runtime_config_defaults(),
-            admin_idle_seconds=ADMIN_IDLE_SECONDS,
         )
 
     values = {
         "page_title": (request.form.get("page_title") or "").strip(),
-        "hero_eyebrow": (request.form.get("hero_eyebrow") or "").strip(),
         "hero_title": (request.form.get("hero_title") or "").strip(),
-        "hero_subtitle": (request.form.get("hero_subtitle") or "").strip(),
         "max_roster_yes": (request.form.get("max_roster_yes") or "").strip(),
-        "match_fee_eur": (request.form.get("match_fee_eur") or "").strip(),
     }
 
     if not values["page_title"] or not values["hero_title"]:
-        flash("Page title and hero title are required.", "error")
+        conn.close()
+        flash("Both names are required.", "error")
         return redirect(url_for("admin_settings"))
 
     try:
         max_roster = max(1, min(99, int(float(values["max_roster_yes"]))))
-        match_fee = max(0.0, float(values["match_fee_eur"]))
     except ValueError:
-        flash("Max roster must be a number and match fee must be numeric.", "error")
+        conn.close()
+        flash("Spots per match must be a number.", "error")
         return redirect(url_for("admin_settings"))
 
     values["max_roster_yes"] = str(max_roster)
-    values["match_fee_eur"] = f"{match_fee:.2f}"
     for key, value in values.items():
         set_setting(conn, _setting_key(key), value)
     log_event(conn, "Admin", "updated site settings")
+    # Extra spots go to the people waiting. While sign-up is closed, reopening it does that.
+    if not get_locked(conn):
+        promote_waitlist(conn)
     conn.commit()
+    conn.close()
     flash("Settings saved.", "success")
     return redirect(url_for("admin_settings"))
 
@@ -1414,20 +1342,16 @@ def admin_settings():
 def admin_actions():
     action = request.form.get("action") or "update"
 
-    if not is_admin():
-        # Back-compat: allow a PIN on the action POST, but set session for future actions.
-        pin = request.form.get("pin", "").strip()
-        if pin != (ADMIN_PIN or "").strip():
-            flash("Invalid PIN.", "error")
-            return redirect(url_for("admin_page"))
-        session["is_admin"] = True
-        session["admin_last_seen"] = _now_utc_ts()
+    gate = require_admin_redirect()
+    if gate is not None:
+        return gate
 
     if action == "backup_create":
         path = create_db_backup("manual")
         conn = get_db()
         log_event(conn, "Admin", f"created DB backup {path.name}")
         conn.commit()
+        conn.close()
         flash(f"Backup created: {path.name}", "success")
         return redirect(url_for("admin_page"))
 
@@ -1441,22 +1365,41 @@ def admin_actions():
         conn = get_db()
         log_event(conn, "Admin", f"restored DB backup {backup_name}")
         conn.commit()
+        conn.close()
         flash(f"Backup restored. Safety backup before restore: {pre_restore.name}", "success")
         return redirect(url_for("admin_page"))
 
-    conn = get_db()
+    with closing(get_db()) as conn:
+        return _run_admin_action(conn, action)
+
+
+def add_result_points(conn, teams: dict, winner: str, *, undo: bool = False) -> None:
+    """+1 W/L for each winner and -1 for each loser. A draw changes nothing."""
+    if winner not in {"dark", "white"}:
+        return
+    for side in ("dark", "white"):
+        delta = 1 if side == winner else -1
+        conn.executemany(
+            "UPDATE people SET wl = wl + ? WHERE id = ?",
+            [(-delta if undo else delta, p["id"]) for p in teams[f"team_{side}"]],
+        )
+
+
+def _run_admin_action(conn, action: str):
     if action == "lock":
         set_locked(conn, True)
-        flash("List locked.", "success")
+        flash("Sign-up closed.", "success")
     elif action == "unlock":
         set_locked(conn, False)
-        flash("List unlocked.", "success")
+        # Spots freed while the list was locked go to the people waiting.
+        promote_waitlist(conn)
+        conn.commit()
+        flash("Sign-up reopened.", "success")
     elif action == "clear":
         backup_path = create_db_backup("before-clear-roster")
         had_teams = bool(get_setting(conn, "teams_json", ""))
-        conn.execute("UPDATE attendance SET status=NULL, gk=0, paid=0, gk_team=NULL")
+        conn.execute("UPDATE attendance SET status=NULL, gk=0, paid=0, gk_team=NULL, waiting_since=NULL")
         set_setting(conn, "teams_json", "")
-        set_setting(conn, "teams_email_state_json", "")
         log_event(conn, "Admin", f"cleared roster (backup {backup_path.name})")
         if had_teams:
             log_event(conn, "Admin", "cleared teams")
@@ -1483,32 +1426,59 @@ def admin_actions():
             flash("Need at least 2 YES players to generate teams.", "error")
         else:
             team_dark, team_white = balance_teams(players)
-            total_dark = round(sum(p["score"] for p in team_dark), 1)
-            total_white = round(sum(p["score"] for p in team_white), 1)
-            teams_payload = {
-                "generated_at": datetime.now(timezone.utc).isoformat(),
-                "team_dark": team_dark,
-                "team_white": team_white,
-                "totals": {
-                    "dark": total_dark,
-                    "white": total_white,
-                    "diff": round(abs(total_dark - total_white), 1),
-                },
-            }
-            set_setting(conn, "teams_json", json.dumps(teams_payload))
+            teams_payload = {"team_dark": team_dark, "team_white": team_white, "published_at": None}
+            save_teams(conn, teams_payload)
             log_event(conn, "Admin", "generated teams")
             flash(
                 f"Teams generated. Diff: {teams_payload['totals']['diff']:.1f}",
                 "success",
             )
+    elif action == "teams_swap":
+        teams = load_teams(conn)
+        if not teams or teams_are_outdated(conn, teams):
+            flash("Make teams first.", "error")
+            return redirect(url_for("admin_page"))
+        if recorded_match(conn, teams):
+            flash("The result is already saved. Undo it first to change the teams.", "error")
+            return redirect(url_for("admin_page"))
+        dark, white = teams["team_dark"], teams["team_white"]
+        dark_id = request.form.get("dark_id", type=int)
+        white_id = request.form.get("white_id", type=int)
+        d = next((i for i, p in enumerate(dark) if p["id"] == dark_id), None)
+        w = next((i for i, p in enumerate(white) if p["id"] == white_id), None)
+        if d is None or w is None:
+            flash("Pick one player from each team to swap.", "error")
+            return redirect(url_for("admin_page"))
+        dark[d], white[w] = white[w], dark[d]
+        save_teams(conn, teams)
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            conn.commit()
+            return jsonify({"teams": teams, "step": get_week_step(conn, teams)})
+        flash(
+            f"Swapped {white[w]['name']} and {dark[d]['name']}. Diff: {teams['totals']['diff']:.1f}",
+            "success",
+        )
     elif action == "teams_clear":
         backup_path = create_db_backup("before-clear-teams")
         set_setting(conn, "teams_json", "")
-        set_setting(conn, "teams_email_state_json", "")
         log_event(conn, "Admin", f"cleared teams (backup {backup_path.name})")
         flash(f"Teams cleared. Backup created: {backup_path.name}", "success")
-    elif action in {"email_roster", "email_mark_sent", "email_mark_unsent"}:
-        return redirect(url_for("email_preview"))
+    elif action == "email_roster":
+        if not get_locked(conn):
+            flash("Close sign-up before sending the teams.", "error")
+            return redirect(url_for("admin_page"))
+        teams = load_teams(conn)
+        if not teams:
+            flash("Make teams first.", "error")
+            return redirect(url_for("admin_page"))
+        if teams_are_outdated(conn, teams):
+            flash("These are last week's teams. Make new teams first.", "error")
+            return redirect(url_for("admin_page"))
+        teams["published_at"] = datetime.now(timezone.utc).isoformat()
+        teams["sent_stamp"] = teams.get("generated_at")
+        set_setting(conn, "teams_json", json.dumps(teams))
+        log_event(conn, "Admin", "sent the teams (demo, no email)")
+        flash("Teams are on the board. The demo sends no email, but you can preview it.", "success")
     elif action == "match_record":
         match_date = parse_friday_date(request.form.get("match_date"))
         winner = (request.form.get("winner") or "").strip().lower()
@@ -1519,9 +1489,14 @@ def admin_actions():
             flash("Pick a winner: DARK, WHITE, or DRAW.", "error")
             return redirect(url_for("admin_page"))
 
-        teams_json = get_setting(conn, "teams_json", "")
-        if not teams_json:
-            flash("Generate teams first.", "error")
+        # Lock first, so a double click can't save the result twice.
+        conn.execute("BEGIN IMMEDIATE")
+        teams = load_teams(conn)
+        if not teams:
+            flash("Make teams first.", "error")
+            return redirect(url_for("admin_page"))
+        if recorded_match(conn, teams):
+            flash("The result is already saved.", "error")
             return redirect(url_for("admin_page"))
 
         active_roster = conn.execute(
@@ -1543,34 +1518,57 @@ def admin_actions():
             }
             for r in active_roster
         ]
+        if teams_are_outdated(conn, teams):
+            # The weekly reset has cleared that week's answers, so only the teams still say who played.
+            roster_payload = [
+                {"id": p["id"], "name": p["name"], "status": "yes", "gk": bool(p["gk"]), "paid": False}
+                for p in teams["team_dark"] + teams["team_white"]
+            ]
 
         try:
             conn.execute(
                 """
                 INSERT INTO matches (match_date, winner, roster_json, teams_json, created_at, wl_applied)
-                VALUES (?, ?, ?, ?, ?, 0)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
                     match_date.isoformat(),
                     winner,
                     json.dumps(roster_payload),
-                    teams_json,
+                    json.dumps(teams),
                     datetime.now(timezone.utc).isoformat(),
+                    0 if winner == "draw" else 1,
                 ),
             )
             log_event(conn, "Admin", "recorded match history")
-            flash("Match recorded.", "success")
+            add_result_points(conn, teams, winner)
+            flash("Result saved. Win/loss scores are updated.", "success")
         except sqlite3.IntegrityError:
             flash("That match date already exists in history.", "error")
             return redirect(url_for("admin_page"))
-    elif action == "match_apply_wl":
-        # Check and apply in one write transaction so concurrent requests cannot repeat it.
+    elif action == "match_undo":
         conn.execute("BEGIN IMMEDIATE")
+        match = recorded_match(conn, load_teams(conn))
+        # Only the match on the admin page, so an old form can't remove another week's result.
+        if not match or match["id"] != request.form.get("match_id", type=int):
+            flash("That result can't be undone here.", "error")
+            return redirect(url_for("admin_page"))
+        row = conn.execute(
+            "SELECT teams_json, wl_applied FROM matches WHERE id=?", (match["id"],)
+        ).fetchone()
+        if row["wl_applied"]:
+            add_result_points(conn, json.loads(row["teams_json"]), match["winner"], undo=True)
+        conn.execute("DELETE FROM matches WHERE id=?", (match["id"],))
+        log_event(conn, "Admin", "undid the match result")
+        flash("Result removed. Win/loss scores are back to what they were.", "success")
+    elif action == "match_apply_wl":
         match_id = request.form.get("match_id", type=int)
         if not match_id:
             flash("Missing match.", "error")
             return redirect(url_for("matches"))
 
+        # Lock first, so a double click can't apply the points twice.
+        conn.execute("BEGIN IMMEDIATE")
         match_row = conn.execute(
             "SELECT id, winner, teams_json, wl_applied FROM matches WHERE id=?",
             (match_id,),
@@ -1583,9 +1581,6 @@ def admin_actions():
             return redirect(url_for("matches"))
 
         teams = json.loads(match_row["teams_json"])
-        dark_ids = [p.get("id") for p in teams.get("team_dark", []) if p.get("id")]
-        white_ids = [p.get("id") for p in teams.get("team_white", []) if p.get("id")]
-
         winner = (match_row["winner"] or "").lower()
         if winner == "draw":
             flash("Draw. W/L not applicable.", "error")
@@ -1594,20 +1589,7 @@ def admin_actions():
             flash("Invalid winner on match record.", "error")
             return redirect(url_for("matches"))
 
-        win_ids = dark_ids if winner == "dark" else white_ids
-        lose_ids = white_ids if winner == "dark" else dark_ids
-
-        def update_wl(delta: int, ids):
-            if not ids:
-                return
-            placeholders = ",".join("?" for _ in ids)
-            conn.execute(
-                f"UPDATE people SET wl = wl + ? WHERE id IN ({placeholders})",
-                (delta, *ids),
-            )
-
-        update_wl(+1, win_ids)
-        update_wl(-1, lose_ids)
+        add_result_points(conn, teams, winner)
         conn.execute("UPDATE matches SET wl_applied=1 WHERE id=?", (match_id,))
         log_event(conn, "Admin", "applied W/L points")
         conn.commit()
@@ -1618,70 +1600,29 @@ def admin_actions():
     return redirect(url_for("admin_page"))
 
 
-@app.route("/finance", methods=["POST"])
-def finance_actions():
-    gate = require_finance_redirect()
-    if gate is not None:
-        return gate
-
-    action = (request.form.get("action") or "").strip().lower()
-    conn = get_db()
-
-    if action == "clear_paid":
-        backup_path = create_db_backup("before-clear-paid")
-        updated = conn.execute(
-            "UPDATE attendance SET paid=0 WHERE status='yes' AND COALESCE(paid, 0) != 0"
-        ).rowcount
-        conn.commit()
-        if updated:
-            flash(f"Payment marks cleared. Backup created: {backup_path.name}", "success")
-        else:
-            flash("No paid marks to clear.", "success")
-        return redirect(url_for("finance_page"))
-
-    person_id = request.form.get("person_id", type=int)
-    if not person_id or action not in {"mark_paid", "mark_unpaid"}:
-        flash("Choose a player and payment action.", "error")
-        return redirect(url_for("finance_page"))
-
-    row = conn.execute(
-        """
-        SELECT p.name, p.archived, a.status, COALESCE(a.paid, 0) AS paid
-        FROM people p
-        LEFT JOIN attendance a ON a.person_id = p.id
-        WHERE p.id = ?
-        """,
-        (person_id,),
-    ).fetchone()
-    if not row or row["archived"] == 1 or row["status"] != "yes":
-        flash("Only current YES players can be updated here.", "error")
-        return redirect(url_for("finance_page"))
-
-    desired_paid = 1 if action == "mark_paid" else 0
-    conn.execute(
-        "UPDATE attendance SET paid=? WHERE person_id=? AND status='yes'",
-        (desired_paid, person_id),
-    )
-    conn.commit()
-
-    if desired_paid:
-        flash(f"{row['name']} marked as paid.", "success")
-    else:
-        flash(f"{row['name']} marked as unpaid.", "success")
-    return redirect(url_for("finance_page"))
-
-
 @app.route("/matches")
 def matches():
-    conn = get_db()
-    rows = conn.execute(
-        """
-        SELECT id, match_date, winner, wl_applied
-        FROM matches
-        ORDER BY match_date DESC
-        """
-    ).fetchall()
+    with closing(get_db()) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, match_date, winner, wl_applied
+            FROM matches
+            ORDER BY match_date DESC
+            """
+        ).fetchall()
     return render_template("matches.html", matches=rows)
+
+
+@app.route("/players")
+def players():
+    """Everyone's season: matches played, won, drawn and lost, and the points that gave them."""
+    with closing(get_db()) as conn:
+        seasons = list_seasons(conn)
+        season = request.args.get("season", type=int)
+        if season not in seasons:
+            season = seasons[0] if seasons else None
+        table = season_table(conn, season) if season else []
+    return render_template("players.html", seasons=seasons, season=season, season_table=table)
 
 
 @app.route("/events")
@@ -1690,64 +1631,44 @@ def event_history():
     query = request.args.get("q", "")
     conn = get_db()
     history = get_event_history(conn, query=query, page=page)
+    conn.close()
     return render_template("events.html", **history)
+
+
+def _load_match(match_id: int) -> dict | None:
+    """Template variables for one match, or None if it doesn't exist."""
+    with closing(get_db()) as conn:
+        row = conn.execute("SELECT * FROM matches WHERE id=?", (match_id,)).fetchone()
+    if not row:
+        return None
+    return {
+        "match": {k: row[k] for k in ("id", "match_date", "winner", "created_at", "wl_applied")},
+        "teams": json.loads(row["teams_json"]),
+    }
 
 
 @app.route("/matches/<int:match_id>")
 def match_detail(match_id: int):
-    conn = get_db()
-    row = conn.execute(
-        "SELECT id, match_date, winner, roster_json, teams_json, created_at, wl_applied FROM matches WHERE id=?",
-        (match_id,),
-    ).fetchone()
-    if not row:
+    data = _load_match(match_id)
+    if data is None:
         flash("Match not found.", "error")
         return redirect(url_for("matches"))
-
-    roster = json.loads(row["roster_json"])
-    teams = json.loads(row["teams_json"])
-    return render_template(
-        "match_detail.html",
-        match={
-            "id": row["id"],
-            "match_date": row["match_date"],
-            "winner": row["winner"],
-            "created_at": row["created_at"],
-            "wl_applied": row["wl_applied"],
-        },
-        roster=roster,
-        teams=teams,
-    )
+    return render_template("match_detail.html", **data)
 
 
 @app.route("/matches/<int:match_id>/panel")
 def match_detail_panel(match_id: int):
-    conn = get_db()
-    row = conn.execute(
-        "SELECT id, match_date, winner, roster_json, teams_json, created_at, wl_applied FROM matches WHERE id=?",
-        (match_id,),
-    ).fetchone()
-    if not row:
+    data = _load_match(match_id)
+    if data is None:
         return ("Match not found.", 404)
-
-    roster = json.loads(row["roster_json"])
-    teams = json.loads(row["teams_json"])
-    return render_template(
-        "_match_detail_panel.html",
-        match={
-            "id": row["id"],
-            "match_date": row["match_date"],
-            "winner": row["winner"],
-            "created_at": row["created_at"],
-            "wl_applied": row["wl_applied"],
-        },
-        roster=roster,
-        teams=teams,
-    )
+    return render_template("_match_detail_panel.html", **data)
 
 
 @app.route("/admin/roster", methods=["GET", "POST"])
 def admin_roster():
+    is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+    if is_ajax and not is_admin():
+        return jsonify({"ok": False, "message": "Not saved: please log in again."}), 401
     gate = require_admin_redirect()
     if gate:
         return gate
@@ -1819,6 +1740,7 @@ def admin_roster():
             ORDER BY name COLLATE NOCASE
             """
         ).fetchall()
+        conn.close()
         return render_template(
             "admin_roster.html",
             people=people,
@@ -1837,16 +1759,19 @@ def admin_roster():
         try:
             email = normalize_email(request.form.get("email"))
         except ValueError:
+            conn.close()
             flash("Email looks invalid.", "error")
             return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
         score = request.form.get("score", type=int)
         wl = request.form.get("wl", type=int)
         if not name:
+            conn.close()
             flash("Name is required.", "error")
             return redirect(url_for("admin_roster"))
         if score is None:
             score = 3
         if score < 1 or score > 5:
+            conn.close()
             flash("Rating must be between 1 and 5.", "error")
             return redirect(url_for("admin_roster"))
         exists = conn.execute(
@@ -1854,6 +1779,7 @@ def admin_roster():
             (name,),
         ).fetchone()
         if exists:
+            conn.close()
             flash("Name already exists (possibly archived). Restore it below instead.", "error")
             return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
         if email:
@@ -1862,6 +1788,7 @@ def admin_roster():
                 (email,),
             ).fetchone()
             if existing_email:
+                conn.close()
                 flash("Email already belongs to another player.", "error")
                 return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
         try:
@@ -1878,68 +1805,51 @@ def admin_roster():
             flash("Name already exists.", "error")
 
     elif action == "update":
+
+        def _reject(message: str, code: int):
+            conn.close()
+            if is_ajax:
+                return jsonify({"ok": False, "message": message}), code
+            flash(message, "error")
+            return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
+
         person_id = request.form.get("person_id", type=int)
         name = request.form.get("name", "").strip()
         try:
             email = normalize_email(request.form.get("email"))
         except ValueError:
-            flash("Email looks invalid.", "error")
-            return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
+            return _reject("Email looks invalid.", 400)
         score = request.form.get("score", type=int)
-        wl = request.form.get("wl", type=int)
+        # W/L is stored as a decimal, so the form sends "4.0", which type=int can't read.
+        wl = request.form.get("wl", type=float)
         if not person_id or not name:
-            flash("Name is required.", "error")
-            return redirect(url_for("admin_roster"))
-        if score is None:
-            score = 3
-        if score < 1 or score > 5:
-            flash("Rating must be between 1 and 5.", "error")
-            return redirect(url_for("admin_roster"))
+            return _reject("Name is required.", 400)
+        if score is None or score < 1 or score > 5:
+            return _reject("Rating must be between 1 and 5.", 400)
+        if wl is None or not math.isfinite(wl):
+            return _reject("W/L must be a number.", 400)
         if email:
             existing_email = conn.execute(
                 "SELECT 1 FROM people WHERE email = ? COLLATE NOCASE AND id != ? LIMIT 1",
                 (email, person_id),
             ).fetchone()
             if existing_email:
-                flash("Email already belongs to another player.", "error")
-                return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
+                return _reject("Email already belongs to another player.", 409)
         try:
             conn.execute(
-                """
-                UPDATE people
-                SET name=?, email=?, score=?, wl=?
-                WHERE id=?
-                """,
-                (
-                    name,
-                    email,
-                    score,
-                    wl or 0,
-                    person_id,
-                ),
+                "UPDATE people SET name=?, email=?, score=?, wl=? WHERE id=?",
+                (name, email, score, wl, person_id),
             )
             conn.commit()
-            if request.headers.get("X-Requested-With") == "XMLHttpRequest":
-                row = conn.execute(
-                    """
-                    SELECT
-                        (wl * 0.2) AS points,
-                        ((wl * 0.2) + score) AS total_score
-                    FROM people
-                    WHERE id=?
-                    """,
-                    (person_id,),
-                ).fetchone()
-                return jsonify(
-                    {
-                        "ok": True,
-                        "points": round(row["points"], 1) if row and row["points"] is not None else 0,
-                        "total_score": round(row["total_score"], 1) if row and row["total_score"] is not None else None,
-                    }
-                )
-            flash("Player updated.", "success")
         except sqlite3.IntegrityError:
-            flash("Name already exists.", "error")
+            return _reject("Name already exists.", 409)
+        if is_ajax:
+            conn.close()
+            points = wl * 0.2
+            return jsonify(
+                {"ok": True, "points": round(points, 1), "total_score": round(points + score, 1)}
+            )
+        flash("Player updated.", "success")
 
     elif action == "archive":
         person_id = request.form.get("person_id", type=int)
@@ -1947,6 +1857,9 @@ def admin_roster():
             create_db_backup("before-archive-player")
             conn.execute("UPDATE people SET archived=1 WHERE id=?", (person_id,))
             conn.execute("DELETE FROM attendance WHERE person_id=?", (person_id,))
+            # While the list is locked nobody moves; unlocking promotes them instead.
+            if not get_locked(conn):
+                promote_waitlist(conn)
             conn.commit()
             flash("Player archived.", "success")
 
@@ -1959,13 +1872,18 @@ def admin_roster():
 
     elif action == "purge":
         person_id = request.form.get("person_id", type=int)
-        if person_id:
+        row = conn.execute("SELECT archived FROM people WHERE id=?", (person_id,)).fetchone()
+        if not row or row["archived"] != 1:
+            flash("Only archived players can be deleted.", "error")
+        # Being logged in is not enough here: this is the one action that can't be undone.
+        elif _verify_pin("admin", ADMIN_PIN):
             create_db_backup("before-delete-player")
             conn.execute("DELETE FROM attendance WHERE person_id=?", (person_id,))
             conn.execute("DELETE FROM people WHERE id=?", (person_id,))
             conn.commit()
             flash("Player deleted permanently.", "success")
 
+    conn.close()
     return redirect(url_for("admin_roster", sort=sort_key, dir=sort_dir))
 
 

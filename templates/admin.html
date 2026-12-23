@@ -1,382 +1,239 @@
 {% extends "layout.html" %}
 
-{% block content %}
-<section class="card">
-  <div class="admin-header">
-    <h2>Admin</h2>
-  </div>
+{% macro action_button(action, label, class="primary", confirm=None) %}
+  <form method="post" action="{{ url_for('admin_actions') }}">
+    {{ csrf_field()|safe }}
+    <button type="submit" name="action" value="{{ action }}" class="{{ class }}"
+      {% if confirm %}onclick='return confirm({{ confirm|tojson }});'{% endif %}>{{ label }}</button>
+  </form>
+{% endmacro %}
 
-  {% if not is_admin %}
-    <form method="post" action="{{ url_for('admin_login') }}" class="form" style="max-width: 420px;">
-      {{ csrf_field()|safe }}
-      <label>
-        Admin PIN
-        <input type="password" name="pin" required>
-      </label>
-      <button type="submit" class="primary">Unlock</button>
-    </form>
-  {% else %}
-    <div class="meta" style="margin: 8px 0 14px 0;">
-      Total: {{ counts.total }} · Yes: {{ counts.yes }} · Waiting: {{ counts.wait }} · No: {{ counts.no }} · Unanswered: {{ counts.pending }}
+{% macro send_buttons(label, class="primary") %}
+  {{ action_button("email_roster", label, class) }}
+  <a class="ghost" href="{{ url_for('email_preview') }}">Preview the email</a>
+{% endmacro %}
+
+{% macro result_buttons() %}
+  <form method="post" action="{{ url_for('admin_actions') }}" class="result-form">
+    {{ csrf_field()|safe }}
+    <input type="hidden" name="action" value="match_record">
+    <label>Match date (Friday) <input type="date" name="match_date" value="{{ match_date }}" required></label>
+    <div class="actions">
+      <button type="submit" name="winner" value="dark" class="result-dark">Dark won</button>
+      <button type="submit" name="winner" value="draw">Draw</button>
+      <button type="submit" name="winner" value="white">White won</button>
     </div>
+  </form>
+{% endmacro %}
 
-    <div class="admin-action-row">
-      <div class="admin-action-bubble admin-action-bubble-main">
-        <div class="actions admin-primary-actions">
-          <form method="post" action="{{ url_for('admin_actions') }}" class="actions">
-            {{ csrf_field()|safe }}
-            <button type="submit" name="action" value="lock">Lock</button>
-            <button type="submit" name="action" value="unlock">Unlock</button>
-            <button type="submit" name="action" value="teams_generate" class="primary">Generate teams</button>
-          </form>
-          <a class="ghost" href="{{ url_for('finance_page') }}">Finance</a>
-          <a class="ghost" href="{{ url_for('matches') }}">Match history</a>
-          <a class="ghost" href="{{ url_for('admin_roster') }}">Manage roster</a>
-          <a class="ghost" href="{{ url_for('admin_settings') }}">Settings</a>
-        </div>
-      </div>
-
-      <div class="admin-action-bubble admin-action-bubble-danger">
-        <div class="actions admin-danger-actions">
-          <form method="post" action="{{ url_for('admin_actions') }}">
-            {{ csrf_field()|safe }}
-            <button
-              type="submit"
-              name="action"
-              value="clear"
-              class="danger-soft"
-              onclick="return confirm('Clear roster attendance states? This cannot be undone.');"
-            >
-              Clear roster
-            </button>
-          </form>
-          <form method="post" action="{{ url_for('admin_actions') }}">
-            {{ csrf_field()|safe }}
-            <button
-              type="submit"
-              name="action"
-              value="teams_clear"
-              class="danger-soft"
-              onclick="return confirm('Clear generated teams? This cannot be undone.');"
-            >
-              Clear teams
-            </button>
-          </form>
-        </div>
-      </div>
-    </div>
-
-    <section class="workflow-card">
-      <div class="panel-header">
-        <div>
-          <h2 class="panel-title">Friday workflow</h2>
-          <div class="meta">Recommended order. Steps are advisory; admin controls remain available for recovery.</div>
-        </div>
-      </div>
-      <div class="workflow-list">
-        {% for step in workflow %}
-          <div class="workflow-step workflow-{{ step.status }}">
-            <div class="workflow-status">{{ '✓' if step.status == 'done' else ('!' if step.status == 'todo' else '·') }}</div>
-            <div>
-              <div class="workflow-title">{{ step.label }}</div>
-              <div class="meta">{{ step.detail }}</div>
-            </div>
-            {% if step.action %}
-              <form method="post" action="{{ url_for('admin_actions') }}">
-                {{ csrf_field()|safe }}
-                <button
-                  type="submit"
-                  name="action"
-                  value="{{ step.action }}"
-                  class="{{ 'danger-soft' if step.danger else ('success-soft' if step.success else 'ghost') }} small"
-                  {% if step.status == 'blocked' %}disabled{% endif %}
-                  {% if step.danger %}
-                    onclick="return confirm('Create a backup and clear roster attendance states?');"
-                  {% endif %}
-                >{{ step.button }}</button>
-              </form>
-            {% elif step.href %}
-              <a class="ghost small" href="{{ step.href }}">{{ step.button }}</a>
-            {% elif step.button %}
-              <button
-                type="button"
-                class="{{ 'success-soft' if step.success else 'ghost' }} small"
-                disabled
-              >{{ step.button }}</button>
-            {% endif %}
-          </div>
-        {% endfor %}
-      </div>
-    </section>
-
-    <section class="backup-card">
-      <div class="panel-header">
-        <div>
-          <h2 class="panel-title">Database backups</h2>
-          <div class="meta">Manual restore creates a safety backup first. Destructive actions also create backups automatically.</div>
-        </div>
-        <form method="post" action="{{ url_for('admin_actions') }}">
-          {{ csrf_field()|safe }}
-          <button type="submit" name="action" value="backup_create" class="ghost small">Create backup</button>
-        </form>
-      </div>
-      {% if backups %}
-        <form method="post" action="{{ url_for('admin_actions') }}" class="backup-restore">
-          {{ csrf_field()|safe }}
-          <select name="backup_name" required>
-            {% for backup in backups %}
-              <option value="{{ backup.name }}">{{ backup.modified }} · {{ backup.name }} · {{ backup.size_kb }} KB</option>
-            {% endfor %}
-          </select>
-          <button
-            type="submit"
-            name="action"
-            value="backup_restore"
-            class="danger-soft"
-            onclick="return confirm('Restore selected DB backup? Current DB will first be backed up for safety.');"
-          >Restore selected</button>
-        </form>
+{% macro roster_list(title, people, waiting=False) %}
+  <section>
+    <h2>{{ title }}</h2>
+    <ul>
+      {% for p in people %}
+        <li>
+          {% if waiting %}{{ p.wait_position }}. {% endif %}{{ p.name }}
+          {% if teams %}<span class="badge" title="Strength">{{ "%.1f"|format(p.total_score or 0) }}</span>{% endif %}
+          {% if p.gk %}<span class="badge">Keeper</span>{% endif %}
+        </li>
       {% else %}
-        <div class="muted">No backups available yet.</div>
-      {% endif %}
-    </section>
+        <li class="muted">Nobody</li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endmacro %}
 
-    {% if teams %}
-      <div class="teams-meta meta" style="margin-top: 6px;">
-        Dark: {{ teams['totals']['dark'] }} · White: {{ teams['totals']['white'] }} · Diff: {{ teams['totals']['diff'] }}
+{% block night_attrs %}style="--night: 1; --lights: 1"{% endblock %}
+
+{% block night %}
+{% if not is_admin %}
+  <h1>Admin</h1>
+  <form method="post" action="{{ url_for('admin_login') }}" class="form login-form">
+    {{ csrf_field()|safe }}
+    <label>
+      Admin PIN
+      <input type="password" name="pin" required>
+    </label>
+    <button type="submit" class="primary">Unlock</button>
+  </form>
+{% else %}
+{% set step_names = [("open", "Sign-up open"), ("closed", "Sign-up closed"), ("teams", "Teams made"), ("sent", "Teams sent"), ("done", "Result saved")] %}
+{% set step_index = {"open": 0, "closed": 1, "teams": 2, "sent": 3, "done": 4}[step] %}
+{% set lineup_changed = lineup_joined or lineup_left %}
+<ol class="week-steps">
+  {% for key, label in step_names %}
+    <li class="{% if loop.index0 <= step_index %}is-reached{% endif %}" {% if key == step %}aria-current="step"{% endif %}>{{ label }}</li>
+  {% endfor %}
+</ol>
+
+{% if teams and teams_outdated and not match %}
+  <div class="late-result">
+    <h2>Last week's match has no result yet</h2>
+    <p>Save it before you make new teams. Players no longer see last week's teams.</p>
+    {{ result_buttons() }}
+  </div>
+{% endif %}
+
+<div class="week-now">
+  {% if step == "open" %}
+    <h1>{{ counts.yes }} playing, {{ counts.pending }} without an answer</h1>
+    <p>Close sign-up when you're ready to make teams.{% if teams and not teams_outdated %} You have already made teams, and they stay as they are until you make new ones.{% endif %}</p>
+    <div class="actions">{{ action_button("lock", "Close sign-up") }}</div>
+  {% elif step == "closed" %}
+    <h1>Sign-up is closed with {{ counts.yes }} playing</h1>
+    <p>Teams are balanced by rating and win/loss score, and goalkeepers are split.</p>
+    <div class="actions">
+      {{ action_button("teams_generate", "Make teams") }}
+      {{ action_button("unlock", "Reopen sign-up", "ghost") }}
+    </div>
+  {% elif step in ["teams", "sent"] %}
+    {% if lineup_changed %}
+      <h1>The line-up changed after you made the teams</h1>
+      <p>
+        {% if lineup_joined %}New: {{ lineup_joined|join(", ") }}.{% endif %}
+        {% if lineup_left %}Out: {{ lineup_left|join(", ") }}.{% endif %}
+        Make new teams to include the change.
+      </p>
+      <div class="actions">
+        {{ action_button("teams_generate", "Make new teams") }}
+        {% if step == "teams" %}{{ send_buttons("Send these teams anyway", "ghost") }}{% endif %}
       </div>
-
-      <div class="teams" style="border-top: none; padding-top: 0; margin-top: 12px;">
-        <div class="teams-grid">
-          <div class="team-card">
-            <div class="team-title"><span class="winner-pill winner-dark">DARK</span></div>
-            <ul>
-              {% for p in teams['team_dark'] %}
-                <li>
-                  <span>{{ p['name'] }}</span>
-                  <span class="roster-badges">
-                    <span class="badge rating-badge" title="Total rating" aria-label="Total rating">{{ "%.1f"|format(p['score'] or 0) }}</span>
-                    {% if p['gk'] %}<span class="badge">GK</span>{% endif %}
-                  </span>
-                </li>
-              {% endfor %}
-            </ul>
-          </div>
-          <div class="team-card">
-            <div class="team-title"><span class="winner-pill winner-white">WHITE</span></div>
-            <ul>
-              {% for p in teams['team_white'] %}
-                <li>
-                  <span>{{ p['name'] }}</span>
-                  <span class="roster-badges">
-                    <span class="badge rating-badge" title="Total rating" aria-label="Total rating">{{ "%.1f"|format(p['score'] or 0) }}</span>
-                    {% if p['gk'] %}<span class="badge">GK</span>{% endif %}
-                  </span>
-                </li>
-              {% endfor %}
-            </ul>
-          </div>
-        </div>
+    {% elif step == "teams" %}
+      <h1>Check the teams, then send them</h1>
+      <p>
+        {% if teams.published_at %}Players still need an email with these teams. The board already shows them.
+        {% else %}Players can't see them until you send them.{% endif %}
+      </p>
+      <div class="actions">
+        {{ send_buttons("Send teams") }}
+        {{ action_button("teams_generate", "Make different teams", "ghost") }}
+        {{ action_button("unlock", "Reopen sign-up", "ghost") }}
       </div>
-
-      <div class="actions" style="margin-top: 12px;">
-        <button type="button" class="ghost" data-copy-teams>Copy Facebook text</button>
-
-        <a class="primary" href="{{ url_for('email_preview') }}">Preview team email</a>
-
-        <form method="post" action="{{ url_for('admin_actions') }}" class="actions" style="gap: 10px;">
-          {{ csrf_field()|safe }}
-          <input type="date" name="match_date" required>
-          <select name="winner" required>
-            <option value="" selected disabled>Winner</option>
-            <option value="dark">DARK</option>
-            <option value="white">WHITE</option>
-            <option value="draw">DRAW</option>
-          </select>
-          <button type="submit" name="action" value="match_record" class="primary">Record match</button>
-        </form>
-      </div>
-
-      <script id="teams-data" type="application/json">{{ teams | tojson }}</script>
-      <script>
-        const introLines = [
-          "Friday football: where tactics go to die and friendships get stronger.",
-          "Matchday roll call. If you’re late, you’re automatically in the subs… emotionally.",
-          "Today’s strategy: vibes, hydration, and pretending we stretched.",
-          "Two teams enter. One team leaves. Everyone complains about the refs.",
-          "If you hear someone shouting 'man on', it’s probably too late.",
-          "No VAR, no mercy. Let’s go.",
-          "Boots on, excuses ready. Here we go.",
-          "Who needs formation when you have chaos and one guy still warming up in jeans?",
-        ];
-
-        const formatTeamList = (label, players) => {
-          const lines = [`# ${label}`];
-          (players || []).forEach((p, idx) => {
-            const name = (p && (p.name || p['name'])) ? (p.name || p['name']) : '';
-            const isGk = !!(p && (p.gk || p['gk']));
-            const suffix = isGk ? " (GK)" : "";
-            lines.push(`${idx + 1} ${name}${suffix}`);
-          });
-          return lines.join("\n");
-        };
-
-        const copyText = async (text) => {
-          try {
-            await navigator.clipboard.writeText(text);
-            return true;
-          } catch {
-            try {
-              const ta = document.createElement('textarea');
-              ta.value = text;
-              ta.setAttribute('readonly', '');
-              ta.style.position = 'fixed';
-              ta.style.left = '-9999px';
-              document.body.appendChild(ta);
-              ta.select();
-              document.execCommand('copy');
-              document.body.removeChild(ta);
-              return true;
-            } catch {
-              return false;
-            }
-          }
-        };
-
-        const getTeamsData = () => {
-          const el = document.getElementById('teams-data');
-          if (!el) return null;
-          try { return JSON.parse(el.textContent || 'null'); } catch { return null; }
-        };
-
-        const copyBtn = document.querySelector('[data-copy-teams]');
-        if (copyBtn) {
-          copyBtn.addEventListener('click', async () => {
-            const teams = getTeamsData();
-            if (!teams) return;
-
-            const dark = teams.team_dark || teams['team_dark'] || [];
-            const white = teams.team_white || teams['team_white'] || [];
-            const dateInput = document.querySelector('input[name="match_date"]');
-            const matchDate = dateInput && dateInput.value ? dateInput.value : "";
-
-            const intro = introLines[Math.floor(Math.random() * introLines.length)];
-            const title = matchDate ? `${intro} (${matchDate})` : intro;
-
-            const text = [
-              title,
-              "",
-              formatTeamList("WHITE", white),
-              "",
-              "====================",
-              "",
-              formatTeamList("DARK", dark),
-            ].join("\n");
-
-            const ok = await copyText(text);
-            if (ok) {
-              const prev = copyBtn.textContent;
-              copyBtn.textContent = "Copied";
-              setTimeout(() => { copyBtn.textContent = prev; }, 1200);
-            } else {
-              window.prompt("Copy this text:", text);
-            }
-          });
-        }
-      </script>
-    {% else %}
-      <div class="muted" style="margin-top: 10px;">Generate teams to enable match recording and Facebook export.</div>
     {% endif %}
+    {% if step == "sent" %}
+      <h1>Teams are out. Who won?</h1>
+      <p>Save the result after the match. It also updates the win/loss scores.</p>
+      {{ result_buttons() }}
+      <p><a href="{{ url_for('email_preview') }}">See the email the players would get</a></p>
+    {% endif %}
+  {% else %}
+    <h1>{{ {"dark": "Dark won", "white": "White won", "draw": "Draw"}[match.winner] }} on {{ match.match_date }}</h1>
+    <p>The result is saved. The real app resets sign-up by itself every week. Here, use “Start over” at the bottom of the page.</p>
+    <form method="post" action="{{ url_for('admin_actions') }}">
+      {{ csrf_field()|safe }}
+      <input type="hidden" name="match_id" value="{{ match.id }}">
+      <button type="submit" name="action" value="match_undo" class="ghost">Undo result</button>
+    </form>
+  {% endif %}
+</div>
 
-    <h1 class="panel-title" style="margin-top: 20px;">Current roster</h1>
-    <div class="roster">
-      <div>
-        <h3>Yes</h3>
-        <ul>
-          {% for p in people if p.status == 'yes' %}
-            <li>
-              <span>{{ p.name }}</span>
-              {% if teams or p.gk %}
-                <span class="roster-badges">
-                  {% if teams %}<span class="badge rating-badge" title="Total rating" aria-label="Total rating">{{ "%.1f"|format(p.total_score or 0) }}</span>{% endif %}
-                  {% if p.gk %}<span class="badge">GK</span>{% endif %}
-                </span>
-              {% endif %}
-            </li>
-          {% else %}
-            <li class="muted">None.</li>
-          {% endfor %}
-        </ul>
-      </div>
-      <div>
-        <h3>Waiting</h3>
-        <ul>
-          {% for p in people if p.status == 'wait' %}
-            <li>
-              <span>{{ p.name }}</span>
-              {% if teams %}<span class="badge rating-badge" title="Total rating" aria-label="Total rating">{{ "%.1f"|format(p.total_score or 0) }}</span>{% endif %}
-            </li>
-          {% else %}
-            <li class="muted">None.</li>
-          {% endfor %}
-        </ul>
-      </div>
-      <div>
-        <h3>No</h3>
-        <ul>
-          {% for p in people if p.status == 'no' %}
-            <li>
-              <span>{{ p.name }}</span>
-              {% if teams %}<span class="badge rating-badge" title="Total rating" aria-label="Total rating">{{ "%.1f"|format(p.total_score or 0) }}</span>{% endif %}
-            </li>
-          {% else %}
-            <li class="muted">None.</li>
-          {% endfor %}
-        </ul>
+{% if teams and not (teams_outdated and match) %}
+  {% set can_swap = not match and not teams_outdated %}
+  <section class="team-board" data-team-board>
+    <div class="team-board-head">
+      <p data-verdict aria-live="polite"></p>
+      <div class="actions">
+        <button type="button" class="ghost" data-copy-teams>Copy Facebook text</button>
+        {{ action_button("teams_clear", "Clear teams", "ghost", "Clear the teams? A backup is saved first.") }}
       </div>
     </div>
+    <div class="pitch team-pitch" data-team-pitch></div>
+    <div class="seesaw" data-seesaw>
+      <div class="seesaw-plank" data-plank><span>Dark <b data-total="dark"></b></span><span>White <b data-total="white"></b></span></div>
+      <svg width="44" height="30" viewBox="0 0 44 30" aria-hidden="true"><path d="M22 0L42 30H2z" fill="#ffd23f"/></svg>
+    </div>
+  </section>
+  <script id="teams-data" type="application/json">{{ {"teams": teams, "step": step, "canSwap": can_swap, "matchDate": match_date, "swapUrl": url_for("admin_actions")}|tojson }}</script>
+  <script src="{{ url_for('static', filename='pitch.js') }}"></script>
+  <script src="{{ url_for('static', filename='teams.js') }}"></script>
+{% endif %}
+{% endif %}
+{% endblock %}
 
-    <form method="post" action="{{ url_for('admin_logout') }}" style="margin-top: 16px;">
-      {{ csrf_field()|safe }}
-      <button type="submit" class="ghost">Log out</button>
-    </form>
+{% block content %}
+{% if is_admin %}
+<div class="card roster">
+  {{ roster_list("Playing", people|selectattr("status", "equalto", "yes")) }}
+  {{ roster_list("Waiting list", people|selectattr("status", "equalto", "wait")|sort(attribute="wait_position"), waiting=True) }}
+  {{ roster_list("Can’t make it", people|selectattr("status", "equalto", "no")) }}
+</div>
 
-    <script>
-      (() => {
-        const idleMs = ({{ admin_idle_seconds|default(300)|int }} * 1000);
-        let timer = null;
+<details class="card no-answer">
+  <summary>No answer yet <span>{{ counts.pending }}</span></summary>
+  <ul>
+    {% for p in people|selectattr("status", "none") %}<li>{{ p.name }}</li>{% else %}<li class="muted">Nobody</li>{% endfor %}
+  </ul>
+</details>
 
-        const logout = () => {
-          fetch('{{ url_for("admin_logout") }}', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: {
-              'X-Requested-With': 'XMLHttpRequest',
-              'X-CSRF-Token': window.__csrfToken || '',
-            },
-            cache: 'no-store',
-          })
-          .catch(() => {})
-          .finally(() => {
-            const url = new URL('{{ url_for("admin_page") }}', location.origin);
-            url.searchParams.set('expired', '1');
-            url.searchParams.set('t', String(Date.now()));
-            location.replace(url.toString());
-          });
-        };
+<div class="actions">
+  <a class="button" href="{{ url_for('admin_roster') }}">Manage roster</a>
+  <a class="button" href="{{ url_for('event_history') }}">All changes</a>
+  <a class="button" href="{{ url_for('admin_settings') }}">Settings</a>
+  <form method="post" action="{{ url_for('admin_logout') }}">
+    {{ csrf_field()|safe }}
+    <button type="submit">Log out</button>
+  </form>
+</div>
 
-        const bump = () => {
-          if (timer) clearTimeout(timer);
-          timer = setTimeout(logout, idleMs);
-        };
+<details class="start-over">
+  <summary>Backups</summary>
+  <p>A backup is saved here before anything is cleared or deleted. Restoring one replaces all players, answers and results.</p>
+  <div class="actions">
+    {{ action_button("backup_create", "Back up now", "ghost") }}
+    {% if backups %}
+      <form method="post" action="{{ url_for('admin_actions') }}" class="actions">
+        {{ csrf_field()|safe }}
+        <select name="backup_name" aria-label="Backup to restore" required>
+          {% for backup in backups %}
+            <option value="{{ backup.name }}">{{ backup.modified }} · {{ backup.name }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit" name="action" value="backup_restore" class="danger-soft"
+          onclick="return confirm('Restore this backup? The current data is backed up first.');">Restore</button>
+      </form>
+    {% endif %}
+  </div>
+</details>
 
-        ['click', 'keydown', 'touchstart', 'mousemove', 'scroll'].forEach((ev) => {
-          window.addEventListener(ev, bump, { passive: true });
-        });
+<details class="start-over">
+  <summary>Start over</summary>
+  <div class="actions">
+    {{ action_button("clear", "Clear all answers and teams", "danger-soft", "Clear everyone's answers and the teams? A backup is saved first.") }}
+  </div>
+</details>
 
-        bump();
-      })();
-    </script>
-  {% endif %}
-</section>
+<script>
+  (() => {
+    const idleMs = ({{ admin_idle_seconds|default(300)|int }} * 1000);
+    let timer = null;
+
+    const logout = () => {
+      fetch('{{ url_for("admin_logout") }}', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': window.__csrfToken },
+        cache: 'no-store',
+      })
+      .catch(() => {})
+      .finally(() => {
+        const url = new URL('{{ url_for("admin_page") }}', location.origin);
+        url.searchParams.set('expired', '1');
+        url.searchParams.set('t', String(Date.now()));
+        location.replace(url.toString());
+      });
+    };
+
+    const bump = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(logout, idleMs);
+    };
+
+    ['click', 'keydown', 'touchstart', 'mousemove', 'scroll'].forEach((ev) => {
+      window.addEventListener(ev, bump, { passive: true });
+    });
+
+    bump();
+  })();
+</script>
+{% endif %}
 {% endblock %}

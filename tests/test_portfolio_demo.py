@@ -1,140 +1,175 @@
-import importlib.util
-import json
-import os
-from contextlib import closing
-from pathlib import Path
+"""What makes this edition safe to publish and fun to try, plus rules under pressure."""
+
+import re
 import socket
 import sqlite3
-import tempfile
-import unittest
-from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, get_ident
+
+import pytest
+
+import app as app_module
+from conftest import ROOT
+from football_attendance import db as db_module
+from football_attendance.demo import seed_demo
 
 
-class PortfolioDemoTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory()
-        cls.db_path = str(Path(cls.temp.name) / "demo.db")
-        cls.env = patch.dict(os.environ, {
-            "DB_PATH": cls.db_path,
-            "ADMIN_PIN": "test-demo-pin",
-            "SECRET_KEY": "test-session-key",
-            "PRESET_DIR": "",
-            "PLAYERS_SEED_FILE": "",
-            "ENABLE_WEEKLY_RESET": "0",
-            "AUTO_UNLOCK_ON_STARTUP": "0",
-            # Even inherited live sender settings cannot enable delivery.
-            "SMTP_HOST": "smtp.example.com",
-            "SMTP_USERNAME": "player1@example.com",
-            "SMTP_PASSWORD": "sample-value",
-            "TEAM_EMAIL_SENDER_URL": "https://example.com/send",
-            "PRIVATE_API_TOKEN": "sample-value",
-        })
-        cls.env.start()
-        spec = importlib.util.spec_from_file_location("portfolio_app", Path(__file__).resolve().parents[1] / "app.py")
-        cls.module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.module)
-        cls.module.app.config.update(TESTING=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.env.stop()
-        cls.temp.cleanup()
-
-    def setUp(self):
-        self.client = self.module.app.test_client()
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            conn.execute("UPDATE settings SET value='0' WHERE key='locked'")
-            conn.execute("DELETE FROM settings WHERE key='teams_json'")
-            conn.commit()
-
-    def post(self, path, **data):
-        self.client.get("/admin")
-        with self.client.session_transaction() as session:
-            data[self.module.CSRF_SESSION_KEY] = session[self.module.CSRF_SESSION_KEY]
-        return self.client.post(path, data=data, follow_redirects=True)
-
-    def login(self):
-        response = self.post("/admin/login", pin="test-demo-pin")
-        self.assertIn(b"Admin unlocked", response.data)
-
-    def prepare_teams(self):
-        self.login()
-        self.post("/admin", action="lock")
-        response = self.post("/admin", action="teams_generate")
-        self.assertIn(b"Teams generated", response.data)
-
-    def test_seed_has_only_fictional_players_and_is_idempotent(self):
-        self.module.seed_demo(self.db_path)
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            players = conn.execute("SELECT name, email FROM people ORDER BY id").fetchall()
-            counts = dict(conn.execute("SELECT status, count(*) FROM attendance GROUP BY status"))
-        self.assertEqual(len(players), 20)
-        for number, (name, email) in enumerate(players, 1):
-            self.assertEqual(name, f"Player {number:02}")
-            self.assertEqual(email, f"player{number}@example.com")
-        self.assertEqual(counts, {"yes": 16, "wait": 2, "no": 1, None: 1})
-
-    def test_public_pages_render(self):
-        for path in ("/", "/admin", "/finance", "/matches", "/events", "/add-player", "/health"):
-            with self.subTest(path=path):
-                response = self.client.get(path)
-                self.assertEqual(response.status_code, 200)
-        response = self.client.get("/")
-        self.assertIn(b"Portfolio demo", response.data)
-
-    def test_preview_requires_admin(self):
-        response = self.client.get("/admin/email-preview")
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(response.location.endswith("/admin"))
-
-    def test_authenticated_pages_and_match_recording(self):
-        self.prepare_teams()
-        for path in ("/admin", "/admin/roster", "/admin/settings", "/finance"):
-            with self.subTest(path=path):
-                self.assertEqual(self.client.get(path).status_code, 200)
-        match_date = self.module._matchday_friday_date().isoformat()
-        response = self.post("/admin", action="match_record", match_date=match_date, winner="draw")
-        self.assertEqual(response.status_code, 200)
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            match_id = conn.execute("SELECT id FROM matches WHERE match_date=?", (match_date,)).fetchone()[0]
-        self.assertEqual(self.client.get(f"/matches/{match_id}").status_code, 200)
-
-    def test_preview_requires_locked_generated_teams(self):
-        self.login()
-        response = self.client.get("/admin/email-preview", follow_redirects=True)
-        self.assertIn(b"Lock the roster and generate teams first", response.data)
-
-    def test_preview_and_legacy_actions_never_open_network(self):
-        with patch.object(socket, "socket", side_effect=AssertionError("Unexpected network connection")):
-            self.prepare_teams()
-            response = self.client.get("/admin/email-preview")
-            self.assertEqual(response.status_code, 200)
-            self.assertIn(b"No email has been sent", response.data)
-            self.assertIn(b"player1@example.com", response.data)
-            self.assertIn(b'sandbox=""', response.data)
-            self.assertEqual(response.headers["Cache-Control"], "no-store")
-            for action in ("email_roster", "email_mark_sent", "email_mark_unsent"):
-                response = self.post("/admin", action=action)
-                self.assertIn(b"No email has been sent", response.data)
-            self.assertNotIn(b"https://example.com/send", self.client.get("/admin").data)
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            teams = json.loads(conn.execute("SELECT value FROM settings WHERE key='teams_json'").fetchone()[0])
-            self.assertIsNone(conn.execute("SELECT value FROM settings WHERE key='teams_email_state_json'").fetchone())
-        self.assertEqual(len(teams["team_dark"]), 8)
-        self.assertEqual(len(teams["team_white"]), 8)
-        for team in (teams["team_dark"], teams["team_white"]):
-            self.assertEqual(sum(p["gk"] for p in team), 1)
-
-    def test_removed_integrations_are_unavailable(self):
-        for path in ("/api/private/teams-email", "/sw.js", "/send_teams.php"):
-            self.assertEqual(self.client.get(path).status_code, 404)
-
-    def test_csrf_blocks_admin_post(self):
-        self.client.post("/admin/login", data={"pin": "test-demo-pin"})
-        with self.client.session_transaction() as session:
-            self.assertFalse(session.get("is_admin", False))
+@pytest.fixture
+def demo(client, db_path, query):
+    seed_demo(db_path)
+    query("INSERT OR REPLACE INTO settings VALUES ('config.max_roster_yes', '16')")
+    return client
 
 
-if __name__ == "__main__":
-    unittest.main()
+# --- demo data -----------------------------------------------------------------
+
+
+def test_the_demo_starts_one_player_short_of_a_full_squad(demo, db_path, query):
+    seed_demo(db_path)  # a second start adds nothing
+    assert demo.get("/api/attendance-state").json["counts"] == {
+        "spots_remaining": 1, "yes": 15, "wait": 0, "no": 2, "pending": 3,
+    }
+    assert all(p["email"].endswith("@example.com") for p in query("SELECT email FROM people"))
+
+
+def test_the_sample_season_adds_up(demo, query):
+    matches = query("SELECT match_date, winner FROM matches ORDER BY match_date")
+    assert len(matches) == 8
+    assert sum(p["wl"] for p in query("SELECT wl FROM people")) == 0
+    for path in ("/matches", "/matches/1", "/players", "/events"):
+        assert demo.get(path).status_code == 200
+
+
+def test_clearing_the_players_does_not_bring_the_sample_back(demo, db_path, query):
+    query("DELETE FROM people")
+    seed_demo(db_path)
+    assert query("SELECT * FROM people") == []
+
+
+# --- nothing leaves the demo -----------------------------------------------------
+
+
+def test_sending_teams_never_opens_a_connection(demo, monkeypatch):
+    def blocked(*args, **kwargs):
+        raise AssertionError("Unexpected network connection")
+
+    monkeypatch.setattr(socket, "socket", blocked)
+    demo.post("/admin/login", data={"pin": "1111"})
+    for action in ("lock", "teams_generate", "email_roster"):
+        demo.post("/admin", data={"action": action})
+    page = demo.get("/admin/email-preview")
+    assert page.headers["Cache-Control"] == "no-store"
+    text = page.get_data(as_text=True)
+    assert "15 recipients" in text
+    assert "gus.glove@example.com" in text
+    assert text.count('sandbox=""') == 2
+
+
+def test_the_preview_needs_a_login_and_teams(client):
+    assert client.get("/admin/email-preview").status_code == 302
+    client.post("/admin/login", data={"pin": "1111"})
+    assert client.get("/admin/email-preview").status_code == 302
+
+
+def test_every_address_in_the_repository_is_an_example():
+    skip = {".git", ".venv", "venv", "_site", "node_modules", "backups", "backup_db"}
+    for path in ROOT.rglob("*"):
+        if not path.is_file() or skip & set(path.relative_to(ROOT).parts):
+            continue
+        if path.suffix not in {".py", ".html", ".js", ".mjs", ".css", ".md", ".csv", ".yml", ".toml", ".txt", ".example"}:
+            continue
+        for address in re.findall(r"[\w.+-]+@[\w-]+\.[a-z]{2,}", path.read_text(encoding="utf-8")):
+            assert address.endswith("@example.com"), f"{address} in {path}"
+
+
+# --- two people at the same moment --------------------------------------------------
+
+
+def run_together(monkeypatch, *calls):
+    """Runs the calls at once, each with its own browser and all connected before any goes on."""
+    barrier = Barrier(len(calls))
+    connect = app_module._get_db
+    waited = set()
+
+    def connect_together(path):
+        conn = connect(path)
+        if get_ident() not in waited:
+            waited.add(get_ident())
+            barrier.wait(timeout=5)
+        return conn
+
+    monkeypatch.setattr(app_module, "_get_db", connect_together)
+    with ThreadPoolExecutor(len(calls)) as pool:
+        results = [f.result() for f in [pool.submit(call) for call in calls]]
+    monkeypatch.setattr(app_module, "_get_db", connect)
+    return results
+
+
+def new_browser(admin=False):
+    browser = app_module.app.test_client()
+    if admin:
+        browser.post("/admin/login", data={"pin": "1111"})
+    return browser
+
+
+def test_the_last_spot_goes_to_one_person_only(demo, query, monkeypatch):
+    ids = [r["person_id"] for r in query("SELECT person_id FROM attendance WHERE status IS NULL LIMIT 2")]
+    browsers = [new_browser(), new_browser()]
+    run_together(
+        monkeypatch,
+        *(lambda b=b, i=i: b.post("/update", data={"person_id": i, "action": "yes"}) for b, i in zip(browsers, ids)),
+    )
+    counts = demo.get("/api/attendance-state").json["counts"]
+    assert (counts["yes"], counts["wait"]) == (16, 1)
+
+
+def test_a_result_saved_twice_at_once_counts_once(demo, query, monkeypatch):
+    query("UPDATE people SET wl = 0")
+    browsers = [new_browser(admin=True), new_browser(admin=True)]
+    browsers[0].post("/admin", data={"action": "teams_generate"})
+    result = {"action": "match_record", "match_date": "2020-01-03", "winner": "dark"}
+    run_together(monkeypatch, *(lambda b=b: b.post("/admin", data=result) for b in browsers))
+    assert len(query("SELECT id FROM matches WHERE match_date='2020-01-03'")) == 1
+    assert {abs(p["wl"]) for p in query("SELECT wl FROM people")} == {0, 1}
+
+
+# --- failures leave nothing half done -------------------------------------------------
+
+
+def test_a_crash_while_signing_up_saves_nothing_and_closes_the_database(demo, query, monkeypatch):
+    connections = []
+    connect = app_module._get_db
+
+    def tracked(path):
+        connections.append(connect(path))
+        return connections[-1]
+
+    def crash(*args):
+        raise RuntimeError("simulated failure")
+
+    (player,) = query("SELECT person_id FROM attendance WHERE status IS NULL LIMIT 1")
+    answer = {"person_id": player["person_id"], "action": "yes"}
+    with monkeypatch.context() as patch:
+        patch.setattr(app_module, "_get_db", tracked)
+        patch.setattr(app_module, "log_event", crash)
+        assert demo.post("/update", data=answer).status_code == 500
+    assert connections
+    for conn in connections:
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+    assert query("SELECT status FROM attendance WHERE person_id=?", (player["person_id"],))[0]["status"] is None
+    assert demo.post("/update", data=answer).status_code == 302
+
+
+def test_a_failed_start_closes_the_database(tmp_path, monkeypatch):
+    conn = db_module.get_db(str(tmp_path / "new.db"))
+    monkeypatch.setattr(db_module, "get_db", lambda path: conn)
+
+    def crash(conn):
+        raise RuntimeError("seed failure")
+
+    monkeypatch.setattr(db_module, "_maybe_seed_players", crash)
+    with pytest.raises(RuntimeError, match="seed failure"):
+        db_module.init_db(str(tmp_path / "new.db"))
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")

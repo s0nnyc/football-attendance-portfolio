@@ -1,12 +1,11 @@
 {% extends "layout.html" %}
 
+{% block night_attrs %}style="--night: 1; --lights: 1"{% endblock %}
+
+{% block night %}<h1>Add player</h1>{% endblock %}
+
 {% block content %}
 <section class="card">
-  <div class="admin-header">
-    <h2>Add player</h2>
-    <a href="{{ url_for('index') }}" class="ghost">Back</a>
-  </div>
-
   {% if not unlocked %}
     <p class="muted">Unlock required to add a new player. Too many bad PIN attempts trigger a temporary lock.</p>
     <form method="post" class="form">
@@ -25,8 +24,8 @@
     <form method="post" class="form admin-inline add-player-public">
       {{ csrf_field()|safe }}
       <input type="hidden" name="action" value="add">
-      <input type="text" name="first_name" placeholder="First name" required>
-      <input type="text" name="surname" placeholder="Surname" required>
+      <input type="text" name="first_name" placeholder="First name" aria-label="First name" required>
+      <input type="text" name="surname" placeholder="Surname" aria-label="Surname" required>
       <input type="number" name="score" min="1" max="5" placeholder="Rating (1-5)" title="Rating (1-5)" required>
       <button type="submit" class="primary">Add</button>
     </form>
@@ -35,7 +34,7 @@
       <form method="post">
         {{ csrf_field()|safe }}
         <input type="hidden" name="action" value="lock">
-        <button type="submit" class="ghost">Lock/Logout</button>
+        <button type="submit">Lock/Logout</button>
       </form>
     </div>
   {% endif %}
