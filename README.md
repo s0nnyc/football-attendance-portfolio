@@ -1,27 +1,47 @@
 # Football Attendance
 
-A Flask and SQLite app for organizing weekly football: attendance, goalkeeper selection,
-balanced teams, match results, payment tracking, and event history.
+A web app that runs a weekly football match: players answer whether they're coming, a waiting
+list fills free spots, and the organiser makes balanced teams and saves the result.
+Built with Flask and SQLite, with plain JavaScript and CSS on the pages.
 
-Licensed under the [MIT License](LICENSE). Third-party dependencies retain their own licenses.
+**[Try it in your browser](https://s0nnyc.github.io/football-attendance-portfolio/)**.
+There is nothing to install and no account. The admin PIN is `demo-only`.
 
-This repository is a standalone portfolio edition of the redesigned application.
-It starts with 20 fictional players and only previews team emails. It contains a new
-Git history, independent of the operational repository.
+This is the public edition of an app used by a real group. It has the same pages, rules and
+look, with made-up players, and no code that can send an email.
 
-## Run locally
+## What to try
 
-Requires Python 3.11 or newer. Run these commands from this repository's root.
+1. Pick **Cora Boots** and drag the ball to "I'm in". She takes the last of 16 spots, so the
+   floodlights come on.
+2. Switch to **Max Matchday** and join the waiting list. Then take someone out and watch who
+   moves up.
+3. Open **Admin** and follow the week: close sign-up, make teams, drag players between them,
+   send the teams and save the result.
+4. Look at **Matches** and **Players** for the season so far.
+5. After making teams, open **Preview the email** to see what players would receive.
 
-Windows PowerShell:
+## How the browser demo works
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe app.py
+The demo is the real Flask app, not a copy written in JavaScript. [Pyodide](https://pyodide.org)
+runs Python inside the page, and a service worker hands the app's requests to it. Changes
+are saved in the visitor's own browser. "Start again" brings the sample back.
+
+`scripts/build_browser_demo.py` puts everything into `_site/` as plain files. A merge to
+`main` runs the tests, builds the demo and publishes it to GitHub Pages
+(`.github/workflows/pages.yml`).
+
+```sh
+python scripts/build_browser_demo.py
+python -m http.server --directory _site 8000
 ```
 
-macOS / Linux:
+It also works on any other https host. The host must allow WebAssembly, so a
+Content-Security-Policy needs `'wasm-unsafe-eval'` in `script-src`.
+
+## Run it with Python
+
+Requires Python 3.11 or newer.
 
 ```sh
 python3 -m venv .venv
@@ -29,72 +49,35 @@ python3 -m venv .venv
 .venv/bin/python app.py
 ```
 
-Open <http://127.0.0.1:5000/>. The sample PIN for Admin, Finance, and adding players
-is **`demo-only`**, also shown in the demo banner. The app binds to localhost.
-No email account, PHP server, cloud service, or production configuration is needed.
-The local `.env.example` provides defaults automatically; optional overrides belong
-in an untracked `.env` file. OS environment variables take priority.
+On Windows use `.\.venv\Scripts\python.exe` instead of `.venv/bin/python`. Then open
+<http://127.0.0.1:5000/>. To go back to the sample data, stop the app and delete
+`attendance.db`. Settings and their defaults are in `.env.example`; put your own in `.env`.
 
-## Five-minute walkthrough
+## Where things are
 
-1. Explore the attendance board: 16 YES players, two waiting, one NO, one unanswered.
-2. Open **Admin**, enter `demo-only`, click **Lock**, then **Generate teams**.
-3. Review the DARK and WHITE teams, their score totals, and the goalkeeper split.
-4. Open **Preview team email** to inspect the recipient list, HTML, and plain text.
-   No emails are sent and no delivery status is recorded.
-5. Record a match with a Friday date and result; open Match history to inspect it
-   and apply the win/loss adjustment. Explore Finance and Manage roster from Admin.
+- `app.py`: pages, sign-up, the organiser's week, team balancing and results.
+- `src/football_attendance/`: settings, database, dates, PIN lockout, backups, season table
+  and the sample data.
+- `templates/`, `static/`: pages, styles and scripts.
+- `browser/`: what the browser demo adds around the app.
+- `tests/`: run with `pip install -r requirements-dev.txt` and `python -m pytest`.
 
-Every player is named `Player 01` through `Player 20`; every sample address uses
-`example.com`. The first launch generates the ignored `attendance.db` from
-`fixtures/demo_players.csv`. Weekly resets and automatic unlocking are disabled
-in this edition so the demo stays predictable between restarts.
+## Rules worth a look
 
-To return to the original fixture, stop the app and remove the generated
-`attendance.db` from this demo folder, then start it again. Runtime backups are
-stored in the ignored `backup_db/` folder. Do not copy an operational database here.
+- The last spot can't be given away twice: answers take a database write lock first.
+- The waiting list is first come, first served, and a freed spot is filled at once.
+- Teams are balanced by rating plus 0.2 for each win and minus 0.2 for each loss, with one
+  goalkeeper on each side.
+- A saved result updates the scores once and can be undone.
+- Forms carry CSRF tokens, and five wrong PINs lock that address out for 15 minutes.
+- A failed request saves nothing.
 
-## How it works
+## Left out of this edition
 
-- `app.py`: Flask routes, attendance actions, admin workflow, team balancing,
-  finances, match recording, and email preview.
-- `src/football_attendance/`: configuration, SQLite schema and migrations,
-  local-time scheduling, date helpers, and fictional demo seeding.
-- `templates/` and `static/`: responsive Jinja templates and CSS.
-- `fixtures/demo_players.csv`: reviewable, fictional starter data.
-- `tests/`: date/timezone regression tests and demo integration tests.
+Email sending, the private endpoint behind it, hosting and deployment files, the offline
+landing page, and all real data. The weekly reset is turned off so the sample stays put.
+See [SECURITY.md](SECURITY.md).
 
-The app uses CSRF tokens for state-changing requests and PIN-based admin sessions.
-Team balancing uses player scores plus win/loss adjustments and attempts to divide
-goalkeepers across the two teams. All data stays in the local SQLite database.
-
-Roster admission and the displayed free places use the same saved capacity setting.
-Attendance changes and W/L application use SQLite write transactions to protect
-capacity and prevent duplicate point updates during simultaneous requests.
-Flask closes its shared database connection at the end of each request, including
-validation failures and exceptions; uncommitted changes are rolled back.
-
-## Verify
-
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
-
-On macOS / Linux use `.venv/bin/python` for the same command.
-The tests use temporary databases and cover fictional data, protected previews,
-team generation, CSRF, dates, reset boundaries, and blocked network access during
-the email workflow. Regression tests also cover changed roster capacity, waiting
-list promotion, roster locking, goalkeeper limits, repeated and simultaneous W/L
-updates, concurrent signups, connection cleanup, and rollback after failures.
-
-## Scope of this edition
-
-This snapshot follows the `feature/visual-revamp` version, with portfolio-specific
-sample data and email previews. Operational PHP landing pages, cron jobs, SMTP
-transports, private integration endpoints, cloud deployment files, offline
-redirects, personal configuration, mailing lists, databases, virtual environments,
-and the previous Git history are excluded.
-
-The sample session key and visible PIN are intended for a local demonstration.
-This repository is not configured as an Internet-facing service. See
-[SECURITY.md](SECURITY.md) for the credential-rotation boundary and sharing notes.
+Licensed under the [MIT License](LICENSE). The Barlow fonts are under the
+[SIL Open Font License](static/fonts/OFL.txt). The published demo includes Pyodide (MPL 2.0)
+and Python packages under their own licences.

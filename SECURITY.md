@@ -1,25 +1,15 @@
-# Portfolio data and security
+# Data and security
 
-This edition has a new Git history. Only selected source files were copied into
-an empty directory; no original `.git` directory or historical objects were imported.
+This repository contains only made-up data. Selected files were copied from the private app;
+its Git history was never imported.
 
-Included configuration contains public demo values. Fixtures contain only numbered
-fictional players with addresses under `example.com`. SQLite databases, backups,
-virtual environments, personal `.env` files, private PHP configs, and mailing lists
-are ignored by Git and are not part of a source archive.
+- Every player is invented and every address is under `example.com`. A test checks this.
+- There is no code that sends email. The email page shows a preview in a sandboxed frame.
+- The PIN `demo-only` and the sample session key are public on purpose.
+- Databases, backups, `.env` files, private configuration and mailing lists are ignored by Git.
 
-The SMTP transport and operational PHP senders are absent. The admin email workflow
-renders an authenticated, uncached preview with a sandboxed HTML frame. It has no
-delivery transport, including when SMTP variables are present in the environment.
-Legacy email action names redirect to this preview. The private automation endpoint
-and deployment-specific service worker are absent as well.
+In the browser demo, the app runs on the visitor's device. What they type is kept in that
+browser and is not sent to a server.
 
-The original repository may still contain an exposed SMTP credential and personal
-data in its history. Creating this edition does not remove that history or revoke
-the credential. The account owner must rotate or revoke the original credential
-with the mail provider if it is still in use. Its validity was not tested, and no
-provider account was changed while preparing this snapshot.
-
-Use only this edition or its source ZIP when sharing the portfolio. If you add
-configuration or data later, inspect the staged files before committing. The
-visible demo PIN and sample session key are public; use this edition locally.
+`python app.py` listens on this computer only. Before hosting it for others, set your own
+`SECRET_KEY`, `ADMIN_PIN` and `PLAYER_ADD_PIN`.

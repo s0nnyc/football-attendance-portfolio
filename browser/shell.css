@@ -1,0 +1,59 @@
+@font-face { font-family: Barlow; font-weight: 400; font-display: swap; src: url(static/fonts/barlow-latin-400.woff2) format("woff2"); }
+@font-face { font-family: Barlow; font-weight: 700; font-display: swap; src: url(static/fonts/barlow-latin-700.woff2) format("woff2"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 700; font-display: swap; src: url(static/fonts/barlow-condensed-latin-700.woff2) format("woff2"); }
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  background: #0b1238;
+  color: #fff;
+  font: 400 16px/1.45 Barlow, "Segoe UI", Arial, sans-serif;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 20px;
+  padding: 2px clamp(16px, 4vw, 40px);
+  background: #ffd23f;
+  color: #14163a;
+  font-size: 15px;
+}
+.bar p { margin: 6px 0; }
+.bar nav { display: flex; gap: 18px; }
+.bar a, .bar button {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: 44px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+:focus-visible { outline: 3px solid #2f6fe0; outline-offset: 2px; }
+
+.app { flex: 1; width: 100%; min-height: 0; border: 0; background: #0b1238; }
+
+.loading { flex: 1; overflow: auto; width: 100%; max-width: 640px; margin: 0 auto; padding: clamp(24px, 8vh, 80px) 20px 40px; }
+.loading h1 { margin: 0; font: 700 clamp(40px, 9vw, 60px)/1 "Barlow Condensed", "Arial Narrow", Arial, sans-serif; }
+.loading h2 { margin: 36px 0 8px; font-size: 18px; }
+.loading ol { margin: 0; padding-left: 22px; }
+.loading li { margin-bottom: 10px; }
+.loading p { margin: 0; }
+
+.roller { height: 6px; margin: 28px 0 14px; overflow: hidden; border-radius: 3px; background: rgba(255, 255, 255, 0.2); }
+.roller div { width: 30%; height: 100%; border-radius: 3px; background: #ffd23f; animation: roll 1.4s ease-in-out infinite alternate; }
+.is-stopped .roller { display: none; }
+@keyframes roll { to { transform: translateX(234%); } }
+@media (prefers-reduced-motion: reduce) { .roller div { animation-duration: 6s; } }

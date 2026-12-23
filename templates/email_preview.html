@@ -1,16 +1,30 @@
 {% extends "layout.html" %}
+
+{% block night_attrs %}style="--night: 1; --lights: 1"{% endblock %}
+
+{% block night %}
+<h1>Email preview</h1>
+<p>These are the emails the real app sends. The demo has no way to send one.</p>
+{% endblock %}
+
 {% block content %}
+{% macro mail_card(title, mail) %}
 <section class="card">
-  <h2>Team email preview</h2>
-  <p>This is a preview. No email has been sent.</p>
-  <p><a class="ghost" href="{{ url_for('admin_page') }}">Back to Admin</a></p>
-  <h3>{{ mail.subject }}</h3>
-  <p class="email-recipients"><strong>Intended recipients:</strong>
-    {% for player in recipients %}
-      {{ player.name }} &lt;{{ player.email or 'email missing' }}&gt;{{ ', ' if not loop.last else '' }}
-    {% else %}No YES players.{% endfor %}
-  </p>
-  <iframe class="email-frame" title="HTML team email preview" sandbox="" srcdoc="{{ mail.html }}"></iframe>
+  <h2>{{ title }}</h2>
+  <p><strong>Subject:</strong> {{ mail.subject }}</p>
+  {{ caller() }}
+  <iframe class="email-frame" title="{{ title }}" sandbox="" srcdoc="{{ mail.html }}"></iframe>
   <details><summary>Plain text version</summary><pre class="email-text">{{ mail.text }}</pre></details>
 </section>
+{% endmacro %}
+
+{% call mail_card("The teams, to everyone playing", teams_mail) %}
+  <details>
+    <summary>{{ recipients|length }} recipient{{ '' if recipients|length == 1 else 's' }}</summary>
+    <ul>{% for p in recipients %}<li>{{ p.name }}, {{ p.email or "no email address" }}</li>{% endfor %}</ul>
+  </details>
+{% endcall %}
+{% call mail_card("A spot opened, to the next in line", spot_mail) %}
+  <p class="muted">Goes to the first person on the waiting list when someone drops out.</p>
+{% endcall %}
 {% endblock %}

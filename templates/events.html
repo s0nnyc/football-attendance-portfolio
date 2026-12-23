@@ -1,53 +1,39 @@
 {% extends "layout.html" %}
 
-{% block content %}
-<section class="card event-history">
-  <div class="admin-header">
-    <div>
-      <h2>Event history</h2>
-      <div class="meta">{{ total }} event{{ '' if total == 1 else 's' }} found. Newest first. Times shown in {{ timezone_name }}.</div>
-    </div>
-  </div>
+{% block night_attrs %}style="--night: 1; --lights: 1"{% endblock %}
 
-  <form method="get" action="{{ url_for('event_history') }}" class="event-filter">
-    <input type="search" name="q" value="{{ query }}" placeholder="Search player or activity" aria-label="Search event history">
+{% block night %}
+<h1>All changes</h1>
+<p>{{ total }} change{{ '' if total == 1 else 's' }}{% if query %} matching “{{ query }}”{% endif %}, newest first.</p>
+{% endblock %}
+
+{% block content %}
+<section class="card">
+  <form method="get" action="{{ url_for('event_history') }}" class="search-form" role="search">
+    <input type="search" name="q" value="{{ query }}" placeholder="Player or change" aria-label="Search the changes">
     <button type="submit" class="primary">Search</button>
-    {% if query %}
-      <a class="ghost" href="{{ url_for('event_history') }}">Clear</a>
-    {% endif %}
+    {% if query %}<a class="button" href="{{ url_for('event_history') }}">Show all</a>{% endif %}
   </form>
 
-  <div class="event-table">
-    <div class="table">
-      <div class="row head event-row">
-        <div>Date</div>
-        <div>Time</div>
-        <div>Name</div>
-        <div>Activity</div>
-      </div>
-      {% for e in events %}
-        <div class="row event-row">
-          <div>{{ e.date }}</div>
-          <div>{{ e.time }}</div>
-          <div>{{ e.actor }}</div>
-          <div>{{ e.activity }}</div>
-        </div>
-      {% else %}
-        <div class="muted">No activity yet.</div>
-      {% endfor %}
-    </div>
+  <div class="event-table full">
+    <table>
+      <thead><tr><th scope="col">Date</th><th scope="col">Time</th><th scope="col">Name</th><th scope="col">Change</th></tr></thead>
+      <tbody>
+        {% for e in events %}
+          <tr><td>{{ e.date }}</td><td>{{ e.time }}</td><td>{{ e.actor }}</td><td>{{ e.activity }}</td></tr>
+        {% else %}
+          <tr><td colspan="4" class="muted">{{ "Nothing matches that search." if query else "No changes yet." }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
 
   {% if pages > 1 %}
-    <div class="pagination">
-      {% if page > 1 %}
-        <a class="ghost small" href="{{ url_for('event_history', q=query, page=page - 1) }}">Previous</a>
-      {% endif %}
-      <span class="meta">Page {{ page }} / {{ pages }}</span>
-      {% if page < pages %}
-        <a class="ghost small" href="{{ url_for('event_history', q=query, page=page + 1) }}">Next</a>
-      {% endif %}
-    </div>
+    <nav class="actions" aria-label="Pages of changes">
+      {% if page > 1 %}<a class="button small" href="{{ url_for('event_history', q=query, page=page - 1) }}">Newer</a>{% endif %}
+      <span class="muted">Page {{ page }} of {{ pages }}</span>
+      {% if page < pages %}<a class="button small" href="{{ url_for('event_history', q=query, page=page + 1) }}">Older</a>{% endif %}
+    </nav>
   {% endif %}
 </section>
 {% endblock %}

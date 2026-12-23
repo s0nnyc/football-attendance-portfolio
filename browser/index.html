@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#0b1238">
+  <meta name="description" content="Try a weekly football sign-up app in your browser: answer, watch the squad fill, balance two teams and save the result. Made-up players, nothing to install.">
+  <title>Football Attendance demo</title>
+  <link rel="stylesheet" href="shell.css">
+</head>
+<body>
+  <header class="bar">
+    <p>Demo, made-up players. Admin PIN: <strong>demo-only</strong></p>
+    <nav aria-label="Demo">
+      <button type="button" data-reset>Start again</button>
+      <a href="https://github.com/s0nnyc/football-attendance-portfolio">Code</a>
+      <a href="https://portfolio.keeb.solutions/projects/football-attendance/">About the project</a>
+    </nav>
+  </header>
+
+  <main class="loading" data-loading>
+    <h1>Football Attendance</h1>
+    <div class="roller" aria-hidden="true"><div></div></div>
+    <p role="status" data-status>Loading the app. The first visit takes a few seconds. Everything you do stays in this browser.</p>
+    <h2>Three things to try</h2>
+    <ol>
+      <li>Pick Cora Boots and drag the ball to “I’m in”. One spot is left, so the floodlights come on.</li>
+      <li>Switch to Max Matchday and join the waiting list. Then take someone out and see who moves up.</li>
+      <li>Open Admin, close sign-up, make the teams and drag players between them.</li>
+    </ol>
+    <noscript><p>This demo needs JavaScript.</p></noscript>
+  </main>
+
+  <iframe class="app" title="Football Attendance app" data-app hidden></iframe>
+  <script type="module" src="shell.js"></script>
+</body>
+</html>

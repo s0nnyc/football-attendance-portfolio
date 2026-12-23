@@ -1,0 +1,12 @@
+<div class="teams-grid">
+  {% for side, label in [("dark", "Dark"), ("white", "White")] %}
+    <div class="team-card team-{{ side }}">
+      <h3>{{ label }} <span class="team-total">{{ teams['totals'][side] }}</span></h3>
+      <ul>
+        {% for p in teams['team_' ~ side] %}
+          <li>{{ p['name'] }}{% if p['gk'] %} <span class="badge">Keeper</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% endfor %}
+</div>

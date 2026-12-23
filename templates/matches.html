@@ -1,89 +1,56 @@
 {% extends "layout.html" %}
 
+{% block night_attrs %}style="--night: 1; --lights: 1"{% endblock %}
+
+{% block night %}<h1>Matches</h1>{% endblock %}
+
 {% block content %}
-<section class="matches-split">
-  <section class="card match-history">
-    <div class="admin-header">
-      <h2>Match history</h2>
-    </div>
-
-    <div class="table">
-      <div class="row head match-row">
-        <div>Date</div>
-        <div>Winner</div>
-        <div>W/L</div>
-        <div></div>
-      </div>
+<div class="matches-split">
+  <section class="card">
+    <ul class="match-list">
       {% for m in matches %}
-        <div class="row match-row">
-          <div>{{ m.match_date }}</div>
-          <div>
-            {% set w = (m.winner or '')|lower %}
-            {% if w == 'dark' %}
-              <span class="winner-pill winner-dark">DARK</span>
-            {% elif w == 'white' %}
-              <span class="winner-pill winner-white">WHITE</span>
-            {% elif w == 'draw' %}
-              <span class="winner-pill winner-draw">DRAW</span>
-            {% else %}
-              <span class="winner-pill">{{ m.winner|upper }}</span>
-            {% endif %}
-          </div>
-          <div>
-            {% if m.winner == 'draw' %}
-              <span class="badge">N/A</span>
-            {% elif m.wl_applied %}
-              <span class="badge ok">Applied</span>
-            {% else %}
-              <span class="badge warn">Pending</span>
-            {% endif %}
-          </div>
-          <div>
-            <a
-              class="ghost"
-              href="{{ url_for('match_detail', match_id=m.id) }}"
-              data-match-open="{{ m.id }}"
-            >Open</a>
-          </div>
-        </div>
+        <li>
+          <a href="{{ url_for('match_detail', match_id=m.id) }}" data-match-open="{{ m.id }}">
+            <span>{{ m.match_date }}</span>
+            {% if m.winner|lower != 'draw' and not m.wl_applied %}<span class="badge warn">Not counted yet</span>{% endif %}
+            <span class="winner winner-{{ m.winner|lower }}">{{ {"dark": "Dark won", "white": "White won", "draw": "Draw"}.get(m.winner|lower, m.winner) }}</span>
+          </a>
+        </li>
       {% else %}
-        <div class="muted">No matches recorded yet.</div>
+        <li class="muted">No matches yet.</li>
       {% endfor %}
-    </div>
+    </ul>
   </section>
 
-  <section class="card match-panel">
-    <div class="muted">Select a match to preview it here.</div>
-  </section>
-</section>
+  <section class="card match-panel" hidden></section>
+</div>
 
 <script>
   const panel = document.querySelector('.match-panel');
   const links = document.querySelectorAll('[data-match-open]');
 
-  const setPanel = (html) => { if (panel) panel.innerHTML = html; };
-  const clearPanel = () => setPanel('<div class="muted">Select a match to preview it here.</div>');
-
-  const attachClose = () => {
-    const closeBtn = panel && panel.querySelector('[data-panel-close]');
-    if (closeBtn) closeBtn.addEventListener('click', clearPanel);
+  const show = async (link) => {
+    const res = await fetch(`${link.href}/panel`, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+    if (!res.ok) throw new Error('fetch failed');
+    panel.innerHTML = await res.text();
+    panel.hidden = false;
+    panel.querySelector('[data-panel-close]').addEventListener('click', () => { panel.hidden = true; });
   };
 
-  links.forEach((a) => {
-    a.addEventListener('click', async (e) => {
-      if (!panel) return;
+  links.forEach((link) => {
+    link.addEventListener('click', async (e) => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
-      const id = a.getAttribute('data-match-open');
       try {
-        const res = await fetch(`/matches/${id}/panel`, { headers: { 'X-Requested-With': 'XMLHttpRequest' }});
-        if (!res.ok) throw new Error('fetch failed');
-        setPanel(await res.text());
-        attachClose();
+        await show(link);
+        panel.scrollIntoView({ block: 'nearest' });
       } catch {
-        // fallback to navigation if fetch fails
-        window.location.href = a.href;
+        window.location.href = link.href; // open the full page instead
       }
     });
   });
+
+  // There is room beside the list on a computer, so start with the latest match.
+  if (links.length && matchMedia('(min-width: 860px)').matches) show(links[0]).catch(() => {});
 </script>
 {% endblock %}

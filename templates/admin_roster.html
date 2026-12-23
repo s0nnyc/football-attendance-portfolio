@@ -1,12 +1,12 @@
 {% extends "layout.html" %}
 
+{% block night_attrs %}style="--night: 1; --lights: 1"{% endblock %}
+
+{% block night %}<h1>Manage roster</h1>{% endblock %}
+
 {% block content %}
 <section class="card">
-  <div class="admin-header">
-    <h2>Manage roster</h2>
-  </div>
-
-  <h3>Add player</h3>
+  <h2>Add player</h2>
   <form method="post" class="form admin-inline add-player">
     {{ csrf_field()|safe }}
     <input type="hidden" name="action" value="add">
@@ -18,7 +18,7 @@
     <button type="submit" class="primary">Add</button>
   </form>
 
-  <h3>Current players</h3>
+  <h2>Current players</h2>
   <div class="table">
     <div class="row head roster-grid">
       <div></div>
@@ -56,29 +56,30 @@
         <input type="hidden" name="sort" value="{{ sort }}">
         <input type="hidden" name="dir" value="{{ dir }}">
         <div class="actions">
-          <button type="submit" name="action" value="archive" class="icon-btn" title="Archive {{ p.name }}" onclick="return confirm('Archive {{ p.name }}?');">×</button>
+          <button type="submit" name="action" value="archive" class="icon-btn" title="Archive {{ p.name }}">×</button>
         </div>
-        <div>
+        <div data-label="Name">
           <input type="text" name="name" value="{{ p.name }}" required>
         </div>
-        <div>
+        <div data-label="Email">
           <input type="email" name="email" value="{{ p.email or '' }}" placeholder="Email" autocomplete="off">
         </div>
-        <div>
-          <input type="number" name="wl" step="1" value="{{ p.wl }}">
+        <div data-label="Wins minus losses">
+          <input type="number" name="wl" step="1" value="{{ '%g'|format(p.wl or 0) }}">
         </div>
-        <div class="muted points-cell">{{ '%.1f'|format(p.points or 0) }}</div>
-        <div><input type="number" name="score" min="1" max="5" value="{{ p.score }}"></div>
-        <div class="muted total-cell">
+        <div class="muted points-cell" data-label="W/L points">{{ '%.1f'|format(p.points or 0) }}</div>
+        <div data-label="Rating (1 to 5)"><input type="number" name="score" min="1" max="5" value="{{ p.score }}"></div>
+        <div class="total-cell" data-label="Total">
           {% if p.total_score is not none %}{{ '%.1f'|format(p.total_score) }}{% else %}-{% endif %}
         </div>
+        <div class="save-error" role="alert" hidden></div>
       </form>
     {% else %}
       <div class="row"><div class="muted">No players yet.</div></div>
     {% endfor %}
   </div>
 
-  <h3>Archived players</h3>
+  <h2>Archived players</h2>
   <details class="archived">
     <summary>{{ archived_people|length }} archived</summary>
     <div class="archived-list">
@@ -90,8 +91,9 @@
           <input type="hidden" name="dir" value="{{ dir }}">
           <div class="archived-name">{{ p.name }}</div>
           <div class="archived-actions">
-            <button type="submit" name="action" value="restore" class="ghost">Restore</button>
-            <button type="submit" name="action" value="purge" class="danger-btn" onclick="return confirm('Permanently delete {{ p.name }}? This cannot be undone.');">Delete forever</button>
+            <button type="submit" name="action" value="restore" formnovalidate>Restore</button>
+            <input type="password" name="pin" class="purge-pin" placeholder="Admin PIN" aria-label="Admin PIN to delete {{ p.name }}" autocomplete="off" required>
+            <button type="submit" name="action" value="purge" class="danger-btn" onclick='return confirm({{ ("Permanently delete " ~ p.name ~ "? This cannot be undone.")|tojson }});'>Delete forever</button>
           </div>
         </form>
       {% else %}
@@ -102,9 +104,14 @@
 </section>
 
 <script>
-  const rosterRows = document.querySelectorAll('.table .row.roster-grid');
+  const rosterRows = document.querySelectorAll('.table form.roster-grid');
   rosterRows.forEach((row) => {
     let timer = null;
+    const errorEl = row.querySelector('.save-error');
+    const showError = (message) => {
+      errorEl.textContent = message || '';
+      errorEl.hidden = !message;
+    };
     const save = () => {
       const formData = new FormData(row);
       formData.set('action', 'update');
@@ -118,7 +125,11 @@
       })
       .then((res) => res.json())
       .then((data) => {
-        if (!data || !data.ok) return;
+        if (!data.ok) {
+          showError(data.message || 'Not saved.');
+          return;
+        }
+        showError('');
         const pointsCell = row.querySelector('.points-cell');
         const totalCell = row.querySelector('.total-cell');
         if (pointsCell && typeof data.points === 'number') {
@@ -130,9 +141,16 @@
             : Number(data.total_score).toFixed(1);
         }
       })
-      .catch(() => {});
+      .catch(() => showError('Not saved. Check your connection and edit the field again.'));
     };
 
+    // Enter would press the row's first button, which archives the player.
+    row.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || !e.target.matches('input')) return;
+      e.preventDefault();
+      clearTimeout(timer);
+      save();
+    });
     row.addEventListener('input', (e) => {
       if (e.target.closest('button')) return;
       clearTimeout(timer);
