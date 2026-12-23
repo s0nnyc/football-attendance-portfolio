@@ -22,6 +22,21 @@ $("[data-reset]").addEventListener("click", async () => {
   location.reload();
 });
 
+// Some browsers block service workers, mostly the ones inside apps such as LinkedIn or Facebook.
+const askForAnotherBrowser = () => {
+  const button = $("[data-copy]");
+  fail("The demo can't run here. If you opened it inside another app or a private window, open this page in Chrome, Safari, Edge or Firefox instead.");
+  button.hidden = false;
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      button.textContent = "Copied";
+    } catch {
+      window.prompt("Copy this link:", location.href);
+    }
+  });
+};
+
 const startPython = () => new Promise((resolve, reject) => {
   const worker = new Worker("python-worker.js", { type: "module" });
   worker.onmessage = ({ data }) => (data.ready ? resolve(worker) : reject(new Error(data.error)));
@@ -29,16 +44,22 @@ const startPython = () => new Promise((resolve, reject) => {
   worker.postMessage({ root: root.href });
 });
 
-const startServiceWorker = async () => {
-  await navigator.serviceWorker.register("sw.js");
-  await navigator.serviceWorker.ready;
+// Checked first, so a browser that can't run the demo doesn't download Python for nothing.
+const registerServiceWorker = async () => {
+  try {
+    await navigator.serviceWorker.register("sw.js");
+    return true;
+  } catch (error) {
+    console.error(error);
+    return false;
+  }
 };
 
-if (!("serviceWorker" in navigator)) {
-  fail("This browser can't run the demo, often because of a private window. Try a normal window, or see the code.");
+if (!(await registerServiceWorker())) {
+  askForAnotherBrowser();
 } else {
   try {
-    const [worker] = await Promise.all([startPython(), startServiceWorker()]);
+    const [worker] = await Promise.all([startPython(), navigator.serviceWorker.ready]);
     navigator.serviceWorker.addEventListener("message", ({ data, ports }) => {
       if (data.id !== id) return; // meant for a demo in another tab
       ports[0].postMessage({ accepted: true });
